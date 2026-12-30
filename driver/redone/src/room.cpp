@@ -47,6 +47,7 @@ private:
         std::wstring path;
         std::string serial;
         std::atomic<double> last_picture{ -10 }, last_sight{ -10 };
+        std::atomic<double> last_pattern{ -10 }, last_rear{ -10 }, last_phase{ -10 };
         std::string error;       // under lock_
         int shortages = 0;       // consecutive Windows resource failures, under lock_
         Lens lens;               // under lock_
@@ -137,6 +138,18 @@ private:
                     if (paused_ >= 0 && note.empty()) note = "Calibrating in pairs (Windows 1450). " + eyes[paused_]->serial + " is waiting.";
                 }
             }
+            if (note.empty() && !have && now - started > 1.5) {
+                for (const auto& eye : eyes) {
+                    if (now - eye->last_picture >= 1 || now - eye->last_sight < 0.8) continue;
+                    if (now - eye->last_rear < 0.8)
+                        note = eye->serial + " sees the rear strap. Turn the front toward the sensor.";
+                    else if (now - eye->last_pattern < 0.8)
+                        note = eye->serial + (now - eye->last_phase < 0.8 ?
+                            " sees blinking lights. Tilt the headset slightly." :
+                            " sees lights but cannot sync the flashes.");
+                    if (!note.empty()) break;
+                }
+            }
             if (note != std::string(Read().note)) Note(note);
             // First a quick answer, from wherever the headset is. Then better ones, as it gets to other places.
             const int places = std::min(kPlaces, PlacesNow((int)eyes.size()));
@@ -205,7 +218,9 @@ private:
                 dev.Synced(id_);
                 double last = Now();
                 while (!quit_ && !stop_ && paused_ != number) {
-                    const BYTE* gray = dev.Next(100);
+                    // Keep consecutive flashes for the ten-frame LED codes, even if
+                    // another USB transfer completed while processing the last one.
+                    const BYTE* gray = dev.Next(100, false);
                     const double now = Now();
                     if (!gray) {
                         if (now - last > 3) throw SensorError("The sensor hears no flashes from the headset", CV1_NO_PICTURE, 0);
@@ -213,12 +228,16 @@ private:
                     }
                     e->last_picture = last = now;
                     { std::lock_guard<std::mutex> l(lock_); e->error.clear(); e->shortages = 0; }
+                    const double received = dev.came();
                     Sight s;
                     const bool found = StcSight(look.get(), gray, s);
                     dev.Release();
+                    if (s.dots >= 4) e->last_pattern = now;
+                    if (s.rear) e->last_rear = now;
+                    if (s.step >= 0) e->last_phase = now;
                     if (!found) continue;
                     e->last_sight = now;
-                    if (s.step >= 0 && s.pairs.size() >= 5 && s.miss < 1.5) Add(number, now, std::move(s));
+                    if (s.step >= 0 && s.pairs.size() >= 5 && s.miss < 1.5) Add(number, received, std::move(s));
                 }
                 try { dev.Free(); } catch (const SensorError&) {}
             } catch (const SensorError& x) {

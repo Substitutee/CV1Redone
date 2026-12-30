@@ -627,7 +627,9 @@ struct Stc {
         std::vector<char> taken(dots.size());
         std::vector<int> codes(dots.size());
         for (size_t i = 0; i < dots.size(); ++i) codes[i] = Code(dots[i]);
-        Room();
+        // During calibration the headset is deliberately held still. Do not discount
+        // its blinking LEDs as stationary room lights. The code and pose checks still apply.
+        if (!calibrating) Room();
         Clock(codes);
 
         Answer got[2];
@@ -790,6 +792,10 @@ bool StcSight(Stc* t, const unsigned char* gray, Sight& out, const Pose* near_by
     t->Look(gray, found);
     const Body& b = t->bodies[0];
     out.step = t->Step();
+    if (t->calibrating) {
+        out.dots = (int)t->dots.size();
+        out.rear = t->bodies[1].locked && !t->bodies[1].lost;
+    }
     if (!b.locked || b.lost || (out.step < 0 && !near_by && !t->calibrating)) return false;
     out.pose = b.pose; out.pairs = b.match.pairs; out.miss = b.match.miss;
     return true;

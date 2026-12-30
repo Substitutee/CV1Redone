@@ -289,9 +289,9 @@ public:
     }
 
     // The pixels of the next picture, or null if none came in time. Valid until Release().
-    const BYTE* Next(DWORD timeout) {
+    const BYTE* Next(DWORD timeout, bool newest = true) {
         // Too slow for all of them: straight to the newest. An old one would only hold up the next.
-        while (requests_[(turn_ + 1) % kRequests].pending && WaitForSingleObject(requests_[(turn_ + 1) % kRequests].ov.hEvent, 0) == WAIT_OBJECT_0) {
+        while (newest && requests_[(turn_ + 1) % kRequests].pending && WaitForSingleObject(requests_[(turn_ + 1) % kRequests].ov.hEvent, 0) == WAIT_OBJECT_0) {
             DWORD skipped = 0;
             requests_[turn_].pending = false;
             if (!GetOverlappedResult(h_, &requests_[turn_].ov, &skipped, FALSE)) Fail("The picture stopped");

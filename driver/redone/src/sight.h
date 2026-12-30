@@ -4,6 +4,8 @@
 #include "sensortrackingcheck.h"
 
 struct Sight {
+    int dots = 0;
+    bool rear = false;           // the flexible strap is visible but cannot anchor room geometry
     Pose pose;                  // from the headset to the sensor's camera
     std::vector<Pair> pairs;    // which light is which dot
     double miss = 0;            // how far off they are, in pixels
