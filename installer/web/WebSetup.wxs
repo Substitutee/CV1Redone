@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+ <Product Id="A4470894-60B1-484C-81C8-21824F52D116" Name="CV1 Redone" Language="1033" Version="1.1.0" Manufacturer="CV1 Redone" UpgradeCode="74121EF1-7F56-4275-95AB-87706493E992">
+  <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+  <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of CV1 Redone is already installed." />
+  <Media Id="1"/>
+  <Binary Id="WebActions" SourceFile="$(var.Actions)"/>
+  <CustomAction Id="PreparePackage" BinaryKey="WebActions" DllEntry="Prepare" Execute="immediate" Return="check"/>
+  <CustomAction Id="UndoPackage" BinaryKey="WebActions" DllEntry="UndoPackage" Execute="rollback" Impersonate="no" Return="check"/>
+  <CustomAction Id="FetchPackage" BinaryKey="WebActions" DllEntry="FetchPackage" Execute="deferred" Impersonate="no" Return="check"/>
+  <CustomAction Id="CommitPackage" BinaryKey="WebActions" DllEntry="CommitPackage" Execute="commit" Impersonate="no" Return="ignore"/>
+  <InstallExecuteSequence>
+   <Custom Action="PreparePackage" After="CreateFolders">NOT REMOVE~="ALL"</Custom>
+   <Custom Action="UndoPackage" After="PreparePackage">NOT REMOVE~="ALL"</Custom>
+   <Custom Action="FetchPackage" After="UndoPackage">NOT REMOVE~="ALL"</Custom>
+   <Custom Action="CommitPackage" After="FetchPackage">NOT REMOVE~="ALL"</Custom>
+  </InstallExecuteSequence>
+  <Icon Id="App.ico" SourceFile="$(var.IconFile)"/>
+  <Property Id="ARPPRODUCTICON" Value="App.ico"/>
+  <Property Id="ARPINSTALLLOCATION" Secure="yes"/>
+  <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
+  <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER"/>
+  <Property Id="DESKTOPICON" Secure="yes"/>
+  <Property Id="AUTOSTART" Secure="yes"/>
+  <Property Id="INSTALLFOLDER" Secure="yes">
+    <RegistrySearch Id="PreviousPath" Type="raw" Root="HKLM" Key="Software\CV1 Redone" Name="InstallPath" Win64="yes"/>
+  </Property>
+  <Directory Id="TARGETDIR" Name="SourceDir">
+   <Directory Id="ProgramFiles64Folder">
+    <Directory Id="INSTALLFOLDER" Name="CV1 Redone">
+     <Directory Id="AppDataDir" Name="Data"/>
+     <Directory Id="d9fa817e801c45b77b815aabf73536f43" Name="driver">
+      <Directory Id="d04a3722094ce59f3affa42342b8dce35" Name="meta">
+       <Directory Id="d96fe76c1123e5d249eff6863204c080e" Name="sensor">
+
+       </Directory>
+      </Directory>
+      <Directory Id="db47d5b41e40757c89fdb945a03645975" Name="redone">
+       <Directory Id="d9bb1fc0abd6a5d269fa9a44c13099bbf" Name="steamvr">
+        <Directory Id="d2585a84d01b05f44a27dc737c1936f53" Name="bin">
+         <Directory Id="d7a325dbb1a75512bae9fe978a6d25a28" Name="win64">
+
+         </Directory>
+        </Directory>
+        <Directory Id="d19bf23ea94d15c65ba62ce8980050109" Name="resources">
+         <Directory Id="d61e8b19d31a85e1ea31ac86360100fdd" Name="rendermodels">
+          <Directory Id="d39aba67980165594a6df29ff3b3adce0" Name="camera">
+
+          </Directory>
+         </Directory>
+        </Directory>
+       </Directory>
+       <Directory Id="defbb5b7a78d95ed99976fae6263624b5" Name="third_party">
+        <Directory Id="d4fcb9fbfffb45dc489fd7b03e6276e36" Name="freetouch">
+
+        </Directory>
+       </Directory>
+      </Directory>
+     </Directory>
+    </Directory>
+   </Directory>
+   <Directory Id="ProgramMenuFolder"/>
+   <Directory Id="DesktopFolder"/>
+   <Directory Id="StartupFolder"/>
+  </Directory>
+  <ComponentGroup Id="Core">
+   <Component Id="Location" Directory="INSTALLFOLDER" Guid="0E88ABE1-EABE-45C0-B935-B02929C7901C" Win64="yes">
+    <RemoveFile Id="RemoveMainExe" Name="CV1 Redone.exe" Directory="INSTALLFOLDER" On="uninstall"/>
+    <RemoveFile Id="Removed55c1bbf662d75f33babb50081f08b1d8" Name="OCUSBVID.cat" Directory="d96fe76c1123e5d249eff6863204c080e" On="uninstall"/>
+    <RemoveFile Id="Removed91cc35436fdd549ab8fe4d975c8ebfcb" Name="OCUSBVID.inf" Directory="d96fe76c1123e5d249eff6863204c080e" On="uninstall"/>
+    <RemoveFile Id="Removedfdbeb019791e5467876386c9681b3a67" Name="ocusbvid109.sys" Directory="d96fe76c1123e5d249eff6863204c080e" On="uninstall"/>
+    <RemoveFile Id="Removed8a6c42dc1ea151fa8ab133a5c2c7bf5f" Name="ocusbvid111.sys" Directory="d96fe76c1123e5d249eff6863204c080e" On="uninstall"/>
+    <RemoveFile Id="Removede48c513571b7588fabaa3eb7f13ff822" Name="cv1.dll" Directory="db47d5b41e40757c89fdb945a03645975" On="uninstall"/>
+    <RemoveFile Id="Removed3d41f561fa1654738cd5df2c54c209e6" Name="sensortrackingcheck.dll" Directory="db47d5b41e40757c89fdb945a03645975" On="uninstall"/>
+    <RemoveFile Id="Removedd1c4b1a2050b5e1598d04ab86abe6ce0" Name="driver_cv1.dll" Directory="d7a325dbb1a75512bae9fe978a6d25a28" On="uninstall"/>
+    <RemoveFile Id="Removed35560cfbc1cc58f8b7d3172a72257d5f" Name="driver.vrdrivermanifest" Directory="d9bb1fc0abd6a5d269fa9a44c13099bbf" On="uninstall"/>
+    <RemoveFile Id="Removed23c63f98a76751b2836351a895898930" Name="driver.vrresources" Directory="d19bf23ea94d15c65ba62ce8980050109" On="uninstall"/>
+    <RemoveFile Id="Removedc9852181d9735e96ae44b099d975103b" Name="camera.mtl" Directory="d39aba67980165594a6df29ff3b3adce0" On="uninstall"/>
+    <RemoveFile Id="Removed6f15b8ac3f3753d78004f752f76ad00a" Name="camera.obj" Directory="d39aba67980165594a6df29ff3b3adce0" On="uninstall"/>
+    <RemoveFile Id="Removed0d830c36baf25b16b8d0baee9df3c3b4" Name="camera.png" Directory="d39aba67980165594a6df29ff3b3adce0" On="uninstall"/>
+    <RemoveFile Id="Removed296a9acbdcd65675be58cefe6b2a81c4" Name="camera_spec.png" Directory="d39aba67980165594a6df29ff3b3adce0" On="uninstall"/>
+    <RemoveFile Id="Removed1ac635cff04e5040a983343ec46d305e" Name="LICENSE" Directory="d4fcb9fbfffb45dc489fd7b03e6276e36" On="uninstall"/>
+    <RegistryValue Root="HKLM" Key="Software\CV1 Redone" Name="InstallPath" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes"/>
+   </Component>
+   <Component Id="Folderd96fe76c1123e5d249eff6863204c080e" Directory="d96fe76c1123e5d249eff6863204c080e" Guid="80FFC04F-874C-58ED-B18F-8CF0C98C23D7" Win64="yes"><CreateFolder/></Component>
+   <Component Id="Folderdb47d5b41e40757c89fdb945a03645975" Directory="db47d5b41e40757c89fdb945a03645975" Guid="0D0351F2-0A0D-5058-AE6A-308F80BB3AFA" Win64="yes"><CreateFolder/></Component>
+   <Component Id="Folderd7a325dbb1a75512bae9fe978a6d25a28" Directory="d7a325dbb1a75512bae9fe978a6d25a28" Guid="22363B94-A7E1-5A9A-A920-F862855A2F42" Win64="yes"><CreateFolder/></Component>
+   <Component Id="Folderd9bb1fc0abd6a5d269fa9a44c13099bbf" Directory="d9bb1fc0abd6a5d269fa9a44c13099bbf" Guid="7DACF0FB-7E1A-5E41-87BA-D80DFA2659A6" Win64="yes"><CreateFolder/></Component>
+   <Component Id="Folderd19bf23ea94d15c65ba62ce8980050109" Directory="d19bf23ea94d15c65ba62ce8980050109" Guid="08A39946-FDFA-5F46-A7B7-833C8A906D0D" Win64="yes"><CreateFolder/></Component>
+   <Component Id="Folderd39aba67980165594a6df29ff3b3adce0" Directory="d39aba67980165594a6df29ff3b3adce0" Guid="7DF43832-42FC-5F0C-832F-C09B6AEC55F8" Win64="yes"><CreateFolder/></Component>
+   <Component Id="Folderd4fcb9fbfffb45dc489fd7b03e6276e36" Directory="d4fcb9fbfffb45dc489fd7b03e6276e36" Guid="3644400E-D4B3-5056-AD73-ED418D38FC70" Win64="yes"><CreateFolder/></Component>
+   <Component Id="UserData" Guid="30FF793C-4A26-4585-865B-7BA5E1717768" Directory="AppDataDir" Win64="yes">
+    <CreateFolder>
+     <PermissionEx Sddl="D:AI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)"/>
+    </CreateFolder>
+   </Component>
+   <Component Id="Menu" Directory="ProgramMenuFolder" Guid="75AE191C-D0E5-410C-BC7C-F4C862E54D81" Win64="yes">
+    <Shortcut Id="StartMenu" Name="CV1 Redone" Target="[INSTALLFOLDER]CV1 Redone.exe" WorkingDirectory="INSTALLFOLDER" Icon="App.ico"/>
+    <RegistryValue Root="HKCU" Key="Software\CV1 Redone" Name="Menu" Type="integer" Value="1" KeyPath="yes"/>
+   </Component>
+   <Component Id="Desktop" Directory="DesktopFolder" Guid="1EF4A0D4-0B52-456B-94BA-06D12F39D913" Win64="yes">
+    <Condition>DESKTOPICON = "1"</Condition>
+    <Shortcut Id="DesktopLink" Name="CV1 Redone" Target="[INSTALLFOLDER]CV1 Redone.exe" WorkingDirectory="INSTALLFOLDER" Icon="App.ico"/>
+    <RegistryValue Root="HKCU" Key="Software\CV1 Redone" Name="DesktopIcon" Type="integer" Value="1" KeyPath="yes"/>
+   </Component>
+   <Component Id="Startup" Directory="StartupFolder" Guid="784EB822-9743-403F-9499-35D50D87C27F" Win64="yes">
+    <Condition>AUTOSTART = "1"</Condition>
+    <Shortcut Id="StartupLink" Name="CV1 Redone" Target="[INSTALLFOLDER]CV1 Redone.exe" WorkingDirectory="INSTALLFOLDER" Icon="App.ico"/>
+    <RegistryValue Root="HKCU" Key="Software\CV1 Redone" Name="AutoStart" Type="integer" Value="1" KeyPath="yes"/>
+   </Component>
+  </ComponentGroup>
+  <Feature Id="Application" Title="CV1 Redone" Level="1"><ComponentGroupRef Id="Core"/></Feature>
+  <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch CV1 Redone"/>
+  <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
+  <SetProperty Id="WixShellExecTarget" Value="[INSTALLFOLDER]CV1 Redone.exe" After="CostFinalize" Sequence="ui" />
+  <CustomAction Id="LaunchApp" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" Return="ignore"/>
+  <UI>
+   <UIRef Id="WixUI_InstallDir"/>
+   <ProgressText Action="FetchPackage">Downloading and verifying the latest CV1 Redone release from GitHub...</ProgressText>
+   <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="50">NOT Installed AND NOT PATCH</Publish>
+   <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="50">1</Publish>
+   <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApp" Order="1">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed</Publish>
+   <Dialog Id="OptionsDlg" Width="370" Height="270" Title="[ProductName] Setup">
+    <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner"/>
+    <Control Id="Title" Type="Text" X="15" Y="6" Width="285" Height="16" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Setup options"/>
+    <Control Id="Description" Type="Text" X="25" Y="23" Width="290" Height="16" Transparent="yes" Text="Setup downloads the latest stable version from GitHub."/>
+    <Control Id="Line" Type="Line" X="0" Y="44" Width="370" Height="0"/>
+    <Control Id="Text" Type="Text" X="20" Y="61" Width="330" Height="23" Text="An internet connection is required. To update later, run this installer again and choose Repair."/>
+    <Control Id="Desktop" Type="CheckBox" X="20" Y="92" Width="320" Height="18" Property="DESKTOPICON" CheckBoxValue="1" Text="Create a desktop shortcut"/>
+    <Control Id="Start" Type="CheckBox" X="20" Y="115" Width="320" Height="18" Property="AUTOSTART" CheckBoxValue="1" Text="Open CV1 Redone automatically when any user signs in"/>
+    <Control Id="Data" Type="Text" X="20" Y="154" Width="326" Height="35" Text="Choose a dedicated folder on the next page. Settings and calibration are shared by all users in the Data subfolder and kept when you uninstall."/>
+    <Control Id="Note" Type="Text" X="20" Y="197" Width="326" Height="27" Text="Close CV1 Redone and SteamVR before continuing. You can register the SteamVR driver from the Driver tab after installation."/>
+    <Control Id="Bottom" Type="Line" X="0" Y="234" Width="370" Height="0"/>
+    <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back"><Publish Event="NewDialog" Value="WelcomeDlg">1</Publish></Control>
+    <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Next"><Publish Event="NewDialog" Value="InstallDirDlg">1</Publish></Control>
+    <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel"><Publish Event="SpawnDialog" Value="CancelDlg">1</Publish></Control>
+   </Dialog>
+  </UI>
+ </Product>
+</Wix>
+

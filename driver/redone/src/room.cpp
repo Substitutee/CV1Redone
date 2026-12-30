@@ -14,7 +14,8 @@
 namespace {
 constexpr double kFlash = 0.0192;    // seconds between two flashes
 constexpr double kLate = 0.020;      // a picture arrives about this long after its flash
-constexpr int kNeed = 40;            // flashes that every two sensors have to share: under a second
+constexpr int kNeed = 24;            // shared flashes linking the sensors before the first fit
+constexpr int kMinUsed = 20;         // keep the original minimum after rejecting outliers
 constexpr int kPlaces = 30;          // clearly different places of the headset for a thorough one
 constexpr int kEach = 8;             // flashes used of each place, once there are several
 constexpr double kSame = 0.010, kSameTurn = 0.4;   // metres and degrees: two answers from different places this close are exact enough
@@ -112,7 +113,7 @@ private:
                 state_.have = std::min(have, kNeed);
                 for (size_t i = 0; i < eyes.size(); ++i) {
                     state_.sensor[i].on = now - eyes[i]->last_picture < 1;
-                    state_.sensor[i].sees = now - eyes[i]->last_sight < 0.4;
+                    state_.sensor[i].sees = now - eyes[i]->last_sight < 0.8;
                     if ((int)i != paused_ && note.empty() && now - std::max(started, eyes[i]->last_picture.load()) > 4 && !eyes[i]->error.empty() &&
                         !(paused_ >= 0 && eyes[i]->shortages && now - switched < 4)) note = eyes[i]->error;
                 }
@@ -198,7 +199,7 @@ private:
                 Device dev(e->path);
                 struct Stopper { Device& d; ~Stopper() { d.Stop(); } } stopper{ dev };
                 dev.Start();
-                std::unique_ptr<Stc, decltype(&StcClose)> look(StcWith(headset_), &StcClose);
+                std::unique_ptr<Stc, decltype(&StcClose)> look(StcWith(headset_, true), &StcClose);
                 StcLens(look.get(), dev.LensData().data());
                 { std::lock_guard<std::mutex> l(lock_); e->lens = StcLensOf(look.get()); e->known = true; }
                 dev.Synced(id_);
@@ -217,7 +218,7 @@ private:
                     dev.Release();
                     if (!found) continue;
                     e->last_sight = now;
-                    if (s.pairs.size() >= 6 && s.miss < 1.2) Add(number, now, std::move(s));
+                    if (s.step >= 0 && s.pairs.size() >= 5 && s.miss < 1.5) Add(number, now, std::move(s));
                 }
                 try { dev.Free(); } catch (const SensorError&) {}
             } catch (const SensorError& x) {
@@ -246,7 +247,7 @@ private:
         auto vote = std::find_if(votes.begin(), votes.end(), [&](const Vote& v) { return SamePlace(v.pose, s.pose); });
         if (vote == votes.end()) vote = votes.insert(vote, { s.pose, 0 });
         if (vote->count < 30) { ++vote->count; ups_seen_[sensor].push_back(here); }
-        if (ups_seen_[sensor].size() < 30) return;
+        if (ups_seen_[sensor].size() < 15) return;
         const bool wrong = Between(Middle(ups_seen_[sensor]), here) > 4;
         Moment& m = open_[number];
         if (m.seen.empty()) m.up = up;
@@ -292,7 +293,7 @@ private:
             for (const auto& e : eyes) { if (!e->known) return false; lenses.push_back(e->lens); serials.push_back(e->serial); }
         }
         const Solved s = SolveRoom(std::move(moments), lenses);
-        if (!s.ok || s.miss > kMissMost || s.used < kNeed / 2) return false;   // go on collecting
+        if (!s.ok || s.miss > kMissMost || s.used < kMinUsed) return false;   // go on collecting
         places = std::min(kPlaces, Places(s.from, (int)lenses.size()));
         if (!solved_) {   // the first answer only has to be a fair one
             const Twice chance = SolveTwice(s.from, lenses, false);

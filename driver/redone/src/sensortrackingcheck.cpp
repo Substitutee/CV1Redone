@@ -257,6 +257,7 @@ struct Body {   // one thing to look for
 }  // namespace
 
 struct Stc {
+    bool calibrating = false;
     Lights lights;
     Lens lens;
     std::vector<Dot2> dots;   // of the last picture
@@ -341,7 +342,8 @@ struct Stc {
         int best = 0; float second = 0;
         for (int i = 1; i < 10; ++i) if (votes[i] > votes[best]) best = i;
         for (int i = 0; i < 10; ++i) if (i != best) second = std::max(second, votes[i]);
-        return votes[best] > 12 && votes[best] > 1.5f * second ? (int)((best + clock) % 10) : -1;
+        // Calibration can lock earlier, but the winning phase must still be unambiguous.
+        return votes[best] > (calibrating ? 8 : 12) && votes[best] > 1.5f * second ? (int)((best + clock) % 10) : -1;
     }
     static int Turned(int code, int step) { return (code >> (10 - step) | code << step) & 1023; }
     void Clock(const std::vector<int>& codes) {
@@ -777,7 +779,7 @@ STC_API void StcLens(Stc* t, const unsigned char* c) {
 STC_API int StcLook(Stc* t, const unsigned char* gray, StcFound found[STC_KINDS]) { return t->Look(gray, found); }
 
 // ---- For room.cpp: several sensors at once ----
-Stc* StcWith(const Model& headset) { Stc* t = new Stc(false); t->lights.Give(0, headset); return t; }
+Stc* StcWith(const Model& headset, bool calibrating) { Stc* t = new Stc(false); t->calibrating = calibrating; t->lights.Give(0, headset); return t; }
 bool StcSight(Stc* t, const unsigned char* gray, Sight& out, const Pose* near_by) {
     if (Body& h = t->bodies[0]; near_by && (!h.locked || h.lost)) {   // out of sight: look where it should be by now
         h.pose = h.before = *near_by;
@@ -788,7 +790,7 @@ bool StcSight(Stc* t, const unsigned char* gray, Sight& out, const Pose* near_by
     t->Look(gray, found);
     const Body& b = t->bodies[0];
     out.step = t->Step();
-    if (!b.locked || b.lost || (out.step < 0 && !near_by)) return false;
+    if (!b.locked || b.lost || (out.step < 0 && !near_by && !t->calibrating)) return false;
     out.pose = b.pose; out.pairs = b.match.pairs; out.miss = b.match.miss;
     return true;
 }

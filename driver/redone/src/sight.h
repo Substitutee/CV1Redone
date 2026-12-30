@@ -9,8 +9,9 @@ struct Sight {
     double miss = 0;            // how far off they are, in pixels
     int step = -1;              // where in their ten-flash code the lights were
 };
-Stc* StcWith(const Model& headset);   // does not talk to the headset itself; close it with StcClose
+Stc* StcWith(const Model& headset, bool calibrating = false);   // does not talk to the headset itself; close it with StcClose
 // True if the headset is in this picture. near_by: where it should be, if that is known; then the step can stay -1.
+// Calibration can also report visibility before sync. Only use step >= 0 for shared flashes.
 bool StcSight(Stc*, const unsigned char* gray, Sight& out, const Pose* near_by = nullptr);
 Lens StcLensOf(const Stc*);
 

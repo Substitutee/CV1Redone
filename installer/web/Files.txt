@@ -1,0 +1,15 @@
+CV1 Redone.exe
+driver/meta/sensor/OCUSBVID.cat
+driver/meta/sensor/OCUSBVID.inf
+driver/meta/sensor/ocusbvid109.sys
+driver/meta/sensor/ocusbvid111.sys
+driver/redone/cv1.dll
+driver/redone/sensortrackingcheck.dll
+driver/redone/steamvr/driver.vrdrivermanifest
+driver/redone/steamvr/bin/win64/driver_cv1.dll
+driver/redone/steamvr/resources/driver.vrresources
+driver/redone/steamvr/resources/rendermodels/camera/camera.mtl
+driver/redone/steamvr/resources/rendermodels/camera/camera.obj
+driver/redone/steamvr/resources/rendermodels/camera/camera.png
+driver/redone/steamvr/resources/rendermodels/camera/camera_spec.png
+driver/redone/third_party/freetouch/LICENSE
