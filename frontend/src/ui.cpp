@@ -480,8 +480,8 @@ std::string RoomText(const AppState& app) {
     if (r.state == ROOM_ENDING) return "Stopping...";
     if (r.state == ROOM_FAILED) return std::string("The sensors were not recalibrated\n") + r.note;
     if (r.state == ROOM_SAVED) {
-        text = r.older ? "The sensors have not moved: your more exact save was kept" : "Sensor positions saved";
-        if (r.apart > 0) { snprintf(line, sizeof(line), r.sensors > 2 ? "\nThe farthest two are %.2f m apart" : "\nThey are %.2f m apart", r.apart); text += line; }
+        text = r.older ? "Sensors unchanged. Kept the previous calibration." : "Sensor positions saved";
+        if (!r.older && r.apart > 0) { snprintf(line, sizeof(line), r.sensors > 2 ? "\nThe farthest two are %.2f m apart" : "\nThey are %.2f m apart", r.apart); text += line; }
         if (!r.older && r.exact && r.within > 0) { snprintf(line, sizeof(line), "\nMeasured twice, the same to within %.0f mm", std::max(1.0f, r.within * 1000)); text += line; }
         if (!r.older && !r.exact && r.sensors > 1) text += "\nStopped early: they get more exact if you finish";
         return text;
@@ -491,16 +491,22 @@ std::string RoomText(const AppState& app) {
     const std::string hold = std::string("Hold the headset where ") + (sensors > 2 ? "all the sensors" : sensors == 2 ? "both sensors" : "the sensor") +
                              " can see it for the duration of the test";
     if (r.state == ROOM_STARTING) return hold + "\n" + (*r.note ? r.note : "Starting...");
-    text = hold;
+    text = r.solved ? "Keep the headset visible and sweep slowly across the room" : hold;
     for (int i = 0; i < r.sensors; ++i) {
         std::string name = r.sensor[i].serial;
         for (const SensorInfo& s : app.sensors) if (s.serial == r.sensor[i].serial) name = s.name.substr(0, s.name.find("  ("));
         text += "\n" + name + (r.sensor[i].sees ? ": sees the headset" : r.sensor[i].on ? ": cannot see the headset" : ": starting");
     }
-    if (r.solved) text += r.places < r.places_need ? "\nNow move slowly around the room: high and low, near and far, tilting the headset" : "\nAlmost there: a few more new spots to be sure";
-    snprintf(line, sizeof(line), "\n%d%%", r.solved ? std::min(99, r.places * 100 / std::max(1, r.places_need)) : r.need ? std::min(99, r.have * 100 / r.need) : 0);
-    text += line;
-    if (!r.solved && r.need && r.have >= r.need) text += "\nAlmost there: move the headset a little";
+    if (!r.solved) {
+        snprintf(line, sizeof(line), r.sensors > 1 ? "\n%d / %d shared flashes" : "\n%d / %d flashes", r.have, r.need);
+        text += line;
+        if (r.need && r.have >= r.need) text += "\nHold steady briefly, then tilt the headset a little";
+    } else {
+        snprintf(line, sizeof(line), "\n%d / %d positions sampled", r.places, r.places_need);
+        text += line;
+        text += r.places < r.places_need ? "\nMove about 15 cm or tilt about 20 degrees for a new position" :
+            "\nChecking agreement. Try a different height or angle.";
+    }
     if (*r.note) text += std::string("\n") + r.note;
     return text;
 }
@@ -758,7 +764,7 @@ void RenderHeadset(AppState& app) {
 
     Glass::BeginPanel("HEADSET");
     const Part headset{ Glass::Icon::Headset, nullptr, "CV1 headset" };
-    if (h.running && h.connected) StatusRow(headset, h.worn ? "Worn" : "Not worn", h.worn ? kGood : kIdle);
+    if (h.running && h.connected) StatusRow(headset, h.worn ? (s.always_worn ? "Worn (override)" : "Worn") : "Not worn", h.worn ? kGood : kIdle);
     else {
         const Cv1Device* d = std::find_if(app.driver.device, app.driver.device + app.driver.devices, [](const Cv1Device& d) { return d.kind == CV1_HEADSET; });
         if (d == app.driver.device + app.driver.devices) StatusRow(headset, "Not connected", kIdle);
@@ -768,6 +774,7 @@ void RenderHeadset(AppState& app) {
 
     Glass::BeginPanel("SETTINGS");
     Glass::RowToggle(Glass::Icon::None, 0, "3 DOF", &s.three_dof);   // without the sensors
+    Glass::RowToggle(Glass::Icon::None, 0, "Force Proximity Sensor", &s.always_worn);
     Glass::RowToggle(Glass::Icon::None, 0, "Auto Digital IPD", &s.auto_ipd);
     if (!s.auto_ipd) {
         PanelSlider("Digital IPD", &s.ipd, kIpdMin, kIpdMax, "%.1f mm");

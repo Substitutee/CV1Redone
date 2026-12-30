@@ -179,7 +179,7 @@ void UpdateCamera(AppState& app) {
     static Cv1Settings saved = [&] { Driver::GetSettings(app.headset_settings); return app.headset_settings; }();
     static ULONGLONG nextSave = 0;
     const Cv1Settings& s = app.headset_settings;
-    if ((s.three_dof != saved.three_dof || s.auto_ipd != saved.auto_ipd || s.ipd != saved.ipd
+    if ((s.three_dof != saved.three_dof || s.always_worn != saved.always_worn || s.auto_ipd != saved.auto_ipd || s.ipd != saved.ipd
          || s.battery_percent != saved.battery_percent || s.battery_nimh != saved.battery_nimh || s.vibration != saved.vibration) && GetTickCount64() >= nextSave) {
         nextSave = GetTickCount64() + 200;
         Driver::SetSettings(saved = s);

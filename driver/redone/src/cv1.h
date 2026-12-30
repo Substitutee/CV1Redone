@@ -117,6 +117,7 @@ constexpr float kIpdMin = 58.0f, kIpdMax = 72.0f;   // mm, as far as the CV1's s
 struct Cv1Settings {
     bool  three_dof = false;     // follow only how the head turns, without the sensors
     bool  auto_ipd = true;       // the eye distance follows the slider on the headset
+    bool  always_worn = false;   // report a connected headset as worn to SteamVR
     float ipd = 63.5f;           // mm, used while that is off
     bool  battery_percent = false;   // show how full the batteries are, not their voltage
     bool  battery_nimh = false;  // the Touches have rechargeable batteries (NiMH, 1.2 V)

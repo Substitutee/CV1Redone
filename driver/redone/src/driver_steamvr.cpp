@@ -245,6 +245,7 @@ public:
         const bool room = !s.three_dof && Tracker::Possible(SensorsPath());
         Log("cv1: %s\n", s.three_dof ? "3 DOF is on, the sensors are not used" : room ? "using the sensors" : "no sensor whose place is known, so only turning is followed");
         link_.log() = [](const char* text) { Log("%s", text); };
+        link_.AlwaysWorn(s.always_worn);
         link_.UseSensors(room);
         g_universe = kUniverse + room;
         link_.Start();
@@ -325,6 +326,7 @@ public:
                 changed_ = a.ftLastWriteTime;
                 const Cv1Settings s = LoadSettings();
                 by_hand_ = s.auto_ipd ? 0 : s.ipd;
+                link_.AlwaysWorn(s.always_worn);
                 nimh_ = s.battery_nimh;
                 link_.UseSensors(!s.three_dof && Tracker::Possible(SensorsPath()));
                 if (touches_.volume.exchange(s.vibration / 100) != s.vibration / 100 || !told_) Log("cv1: vibration at %.0f %%\n", s.vibration);

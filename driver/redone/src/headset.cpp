@@ -41,6 +41,7 @@ Cv1Settings LoadSettings() {
     float v = 0;
     while (f >> name >> v) {
         if (name == "three_dof") s.three_dof = v != 0;
+        if (name == "always_worn") s.always_worn = v != 0;
         if (name == "auto_ipd") s.auto_ipd = v != 0;
         if (name == "battery_percent") s.battery_percent = v != 0;
         if (name == "battery_nimh") s.battery_nimh = v != 0;
@@ -56,6 +57,7 @@ bool SaveSettings(const Cv1Settings& s) {
         std::ofstream f(fresh.c_str());
         f << "three_dof " << (s.three_dof ? 1 : 0) << "\nauto_ipd " << (s.auto_ipd ? 1 : 0) << "\nipd " << s.ipd
           << "\nbattery_percent " << (s.battery_percent ? 1 : 0) << "\nbattery_nimh " << (s.battery_nimh ? 1 : 0)
+          << "\nalways_worn " << (s.always_worn ? 1 : 0)
           << "\nvibration " << s.vibration << "\n";
         if (!f.good()) return false;
     }
@@ -89,7 +91,7 @@ void HeadsetLink::Stop() {
 
 void HeadsetLink::Tell() {
     if (!state_) return;
-    state_->connected = connected_; state_->worn = worn_;
+    state_->connected = connected_; state_->worn = worn();
     state_->proximity = proximity_;
     state_->slider = slider_;
     state_->no_picture = no_picture;

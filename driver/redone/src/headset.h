@@ -70,7 +70,9 @@ public:
     bool connected() const { return connected_; }
     Trouble trouble() const { return trouble_; }
     const std::atomic<unsigned long long>& lost() const { return lost_; }   // GetTickCount64 of when it last went
-    bool worn() const { return worn_; }
+    // Keep the real detector running so disabling the override takes effect immediately.
+    void AlwaysWorn(bool on) { always_worn_ = on; }
+    bool worn() const { return connected_ && (always_worn_ || worn_); }
     Facing facing() const { const std::lock_guard<std::mutex> lock(facing_lock_); return facing_; }
     // Where it is in the room, if the sensors are used and have seen it.
     Tracker::Where where() const { return tracker_.now(); }
@@ -92,6 +94,7 @@ private:
     void Session();
     void Tell();
     std::thread thread_;
+    std::atomic<bool> always_worn_{ false };
     std::atomic<bool> connected_{ false }, worn_{ false }, ready_{ false };
     std::atomic<Trouble> trouble_{ Trouble::None };
     std::atomic<unsigned long long> lost_{ 0 };
