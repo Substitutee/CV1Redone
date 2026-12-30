@@ -1,0 +1,17 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="src\sensortrackingcheck.cpp"></ClCompile>
+    <ClCompile Include="src\lights.cpp"></ClCompile>
+    <ClCompile Include="src\room.cpp"></ClCompile>
+    <ClInclude Include="src\sensor.h"></ClInclude>
+    <ClInclude Include="src\sensortrackingcheck.h"></ClInclude>
+    <ClInclude Include="src\lights.h"></ClInclude>
+    <ClInclude Include="src\room.h"></ClInclude>
+    <ClInclude Include="src\sight.h"></ClInclude>
+    <ClInclude Include="src\imu.h"></ClInclude>
+    <ClInclude Include="src\hid.h"></ClInclude>
+    <ClInclude Include="src\vec.h"></ClInclude>
+    <ClInclude Include="src\pose.h"></ClInclude>
+  </ItemGroup>
+</Project>

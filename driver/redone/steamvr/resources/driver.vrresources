@@ -1,0 +1,45 @@
+{
+	"jsonid": "vrresources",
+	"statusicons": {
+		"Oculus Rift CV1": {
+			"Prop_NamedIconPathDeviceOff_String": "{oculus}/icons/cv1_headset_off.png",
+			"Prop_NamedIconPathDeviceSearching_String": "{oculus}/icons/cv1_headset_searching.gif",
+			"Prop_NamedIconPathDeviceSearchingAlert_String": "{oculus}/icons/cv1_headset_alert_searching.gif",
+			"Prop_NamedIconPathDeviceReady_String": "{oculus}/icons/cv1_headset_ready.png",
+			"Prop_NamedIconPathDeviceReadyAlert_String": "{oculus}/icons/cv1_headset_ready_alert.png",
+			"Prop_NamedIconPathDeviceNotReady_String": "{oculus}/icons/cv1_headset_error.png",
+			"Prop_NamedIconPathDeviceStandby_String": "{oculus}/icons/cv1_headset_standby.png",
+			"Prop_NamedIconPathDeviceAlertLow_String": "{oculus}/icons/cv1_headset_ready_alert.png"
+		},
+		"Oculus Rift CV1 (Camera)": {
+			"Prop_NamedIconPathDeviceOff_String": "{oculus}/icons/cv1_camera_off.png",
+			"Prop_NamedIconPathDeviceSearching_String": "{oculus}/icons/cv1_camera_searching.gif",
+			"Prop_NamedIconPathDeviceSearchingAlert_String": "{oculus}/icons/cv1_camera_searching_alert.gif",
+			"Prop_NamedIconPathDeviceReady_String": "{oculus}/icons/cv1_camera_ready.png",
+			"Prop_NamedIconPathDeviceReadyAlert_String": "{oculus}/icons/cv1_camera_ready_alert.png",
+			"Prop_NamedIconPathDeviceNotReady_String": "{oculus}/icons/cv1_camera_error.png",
+			"Prop_NamedIconPathDeviceStandby_String": "{oculus}/icons/cv1_camera_off.png",
+			"Prop_NamedIconPathDeviceAlertLow_String": "{oculus}/icons/cv1_camera_ready_alert.png"
+		},
+		"Oculus Rift CV1 (Left Controller)": {
+			"Prop_NamedIconPathDeviceOff_String": "{oculus}/icons/cv1_left_controller_off.png",
+			"Prop_NamedIconPathDeviceSearching_String": "{oculus}/icons/cv1_left_controller_searching.gif",
+			"Prop_NamedIconPathDeviceSearchingAlert_String": "{oculus}/icons/cv1_left_controller_searching_alert.gif",
+			"Prop_NamedIconPathDeviceReady_String": "{oculus}/icons/cv1_left_controller_ready.png",
+			"Prop_NamedIconPathDeviceReadyAlert_String": "{oculus}/icons/cv1_left_controller_ready_alert.png",
+			"Prop_NamedIconPathDeviceNotReady_String": "{oculus}/icons/cv1_left_controller_error.png",
+			"Prop_NamedIconPathDeviceStandby_String": "{oculus}/icons/cv1_left_controller_off.png",
+			"Prop_NamedIconPathDeviceAlertLow_String": "{oculus}/icons/cv1_left_controller_ready_low.png"
+		},
+		"Oculus Rift CV1 (Right Controller)": {
+			"Prop_NamedIconPathDeviceOff_String": "{oculus}/icons/cv1_right_controller_off.png",
+			"Prop_NamedIconPathDeviceSearching_String": "{oculus}/icons/cv1_right_controller_searching.gif",
+			"Prop_NamedIconPathDeviceSearchingAlert_String": "{oculus}/icons/cv1_right_controller_searching_alert.gif",
+			"Prop_NamedIconPathDeviceReady_String": "{oculus}/icons/cv1_right_controller_ready.png",
+			"Prop_NamedIconPathDeviceReadyAlert_String": "{oculus}/icons/cv1_right_controller_ready_alert.png",
+			"Prop_NamedIconPathDeviceNotReady_String": "{oculus}/icons/cv1_right_controller_error.png",
+			"Prop_NamedIconPathDeviceStandby_String": "{oculus}/icons/cv1_right_controller_off.png",
+			"Prop_NamedIconPathDeviceAlertLow_String": "{oculus}/icons/cv1_right_controller_ready_low.png"
+		}
+	}
+}

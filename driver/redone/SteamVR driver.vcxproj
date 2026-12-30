@@ -1,0 +1,115 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{5A1D7C10-0003-4C56-9B1E-0C1100000003}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <TargetName>cv1</TargetName>
+    <OutDir>$(MSBuildProjectDirectory)\..\..\frontend\build\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\..\..\frontend\build\cv1\</IntDir>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>$(ProjectDir)third_party\freetouch\host\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <WarningLevel>Level4</WarningLevel>
+      <ConformanceMode>true</ConformanceMode>
+      <SDLCheck>false</SDLCheck>
+      <Optimization>MaxSpeed</Optimization>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <PreprocessorDefinitions>NDEBUG;NOMINMAX;CV1_BUILD;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalDependencies>cfgmgr32.lib;setupapi.lib;advapi32.lib;hid.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <!-- Without this the file would carry the path of this folder, user name and all. -->
+      <AdditionalOptions>/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="src\cv1.cpp" />
+    <ClCompile Include="third_party\freetouch\host\src\port.c" />
+    <ClCompile Include="third_party\freetouch\host\src\stream.c" />
+    <ClCompile Include="src\steamvr.cpp" />
+    <ClCompile Include="src\usbdriver.cpp" />
+    <ClCompile Include="src\headset.cpp" />
+    <ClCompile Include="src\sound.cpp" />
+    <ClCompile Include="src\tether.cpp" />
+    <ClCompile Include="src\video.cpp" />
+    <ClCompile Include="src\pair.cpp" />
+    <ClCompile Include="src\touch.cpp" />
+    <ClCompile Include="src\steamcard.cpp" />
+    <ClCompile Include="src\driver_steamvr.cpp" />
+    <ClCompile Include="src\tracker.cpp" />
+    <ClCompile Include="src\sensortrackingcheck.cpp" />
+    <ClCompile Include="src\lights.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\battery.h" />
+    <ClInclude Include="src\camera.h" />
+    <ClInclude Include="src\controller.h" />
+    <ClInclude Include="src\cv1.h" />
+    <ClInclude Include="src\cv1_errors.inc" />
+    <ClInclude Include="src\fusion.h" />
+    <ClInclude Include="src\headset.h" />
+    <ClInclude Include="src\hid.h" />
+    <ClInclude Include="src\imu.h" />
+    <ClInclude Include="src\lens.h" />
+    <ClInclude Include="src\lights.h" />
+    <ClInclude Include="src\pair.h" />
+    <ClInclude Include="src\paired.h" />
+    <ClInclude Include="src\pose.h" />
+    <ClInclude Include="src\power.h" />
+    <ClInclude Include="src\sensor.h" />
+    <ClInclude Include="src\sensortrackingcheck.h" />
+    <ClInclude Include="src\sight.h" />
+    <ClInclude Include="src\sound.h" />
+    <ClInclude Include="src\steamcard.h" />
+    <ClInclude Include="src\steamvr.h" />
+    <ClInclude Include="src\tape.h" />
+    <ClInclude Include="src\tether.h" />
+    <ClInclude Include="src\touch.h" />
+    <ClInclude Include="src\touch_body.h" />
+    <ClInclude Include="src\touch_input.h" />
+    <ClInclude Include="src\tracker.h" />
+    <ClInclude Include="src\vec.h" />
+    <ClInclude Include="src\vibration.h" />
+    <ClInclude Include="src\video.h" />
+    <ClInclude Include="src\openvr\openvr_driver.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="steamvr\driver.vrdrivermanifest" />
+    <None Include="steamvr\resources\driver.vrresources" />
+    <None Include="steamvr\resources\rendermodels\camera\camera.mtl" />
+    <None Include="steamvr\resources\rendermodels\camera\camera.obj" />
+    <None Include="steamvr\resources\rendermodels\camera\camera.png" />
+    <None Include="steamvr\resources\rendermodels\camera\camera_spec.png" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- Puts it where the app and SteamVR look for it. -->
+  <Target Name="Place" AfterTargets="Build" Inputs="$(TargetPath)" Outputs="$(MSBuildProjectDirectory)\..\..\driver\redone\cv1.dll">
+    <Exec Command="call &quot;$(MSBuildProjectDirectory)\..\..\frontend\place.bat&quot; &quot;$(TargetPath)&quot; &quot;$(MSBuildProjectDirectory)\..\..\driver\redone\cv1.dll&quot;" />
+  </Target>
+  <Target Name="Place1" AfterTargets="Build" Inputs="$(TargetPath)" Outputs="$(MSBuildProjectDirectory)\..\..\driver\redone\steamvr\bin\win64\driver_cv1.dll">
+    <Exec Command="call &quot;$(MSBuildProjectDirectory)\..\..\frontend\place.bat&quot; &quot;$(TargetPath)&quot; &quot;$(MSBuildProjectDirectory)\..\..\driver\redone\steamvr\bin\win64\driver_cv1.dll&quot;" />
+  </Target>
+</Project>

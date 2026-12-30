@@ -1,0 +1,47 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Files" />
+    <Filter Include="glass" />
+    <Filter Include="glass\widgets" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\main.cpp"></ClCompile>
+    <ClCompile Include="src\ui.cpp"></ClCompile>
+    <ClCompile Include="src\drag_layer.cpp"></ClCompile>
+    <ClCompile Include="src\glass_config.cpp"></ClCompile>
+    <ClCompile Include="src\glass\glass.cpp"><Filter>glass</Filter></ClCompile>
+    <ClCompile Include="src\glass\backdrop.cpp"><Filter>glass</Filter></ClCompile>
+    <ClCompile Include="src\glass\screen_grab.cpp"><Filter>glass</Filter></ClCompile>
+    <ClCompile Include="src\sensor_cam.cpp"></ClCompile>
+    <ClCompile Include="src\driver.cpp"></ClCompile>
+    <ClInclude Include="src\common.h"></ClInclude>
+    <ClInclude Include="src\device_icons.h"></ClInclude>
+    <ClInclude Include="src\drag_layer.h"></ClInclude>
+    <ClInclude Include="src\driver.h"></ClInclude>
+    <ClInclude Include="src\glass_config.h"></ClInclude>
+    <ClInclude Include="src\glass_template.inc"></ClInclude>
+    <ClInclude Include="src\headset_icon.inc"></ClInclude>
+    <ClInclude Include="src\sensor_cam.h"></ClInclude>
+    <ClInclude Include="src\touch_left_icon.inc"></ClInclude>
+    <ClInclude Include="src\touch_right_icon.inc"></ClInclude>
+    <ClInclude Include="src\ui.h"></ClInclude>
+    <ClInclude Include="src\glass\backdrop.h"><Filter>glass</Filter></ClInclude>
+    <ClInclude Include="src\glass\fonts_embedded.h"><Filter>glass</Filter></ClInclude>
+    <ClInclude Include="src\glass\glass.h"><Filter>glass</Filter></ClInclude>
+    <ClInclude Include="src\glass\screen_grab.h"><Filter>glass</Filter></ClInclude>
+    <ClInclude Include="src\glass\shaders.h"><Filter>glass</Filter></ClInclude>
+    <ClInclude Include="src\glass\spring.h"><Filter>glass</Filter></ClInclude>
+    <ClInclude Include="src\glass\widgets\audio.inc"><Filter>glass\widgets</Filter></ClInclude>
+    <ClInclude Include="src\glass\widgets\chrome.inc"><Filter>glass\widgets</Filter></ClInclude>
+    <ClInclude Include="src\glass\widgets\fields_color.inc"><Filter>glass\widgets</Filter></ClInclude>
+    <ClInclude Include="src\glass\widgets\list.inc"><Filter>glass\widgets</Filter></ClInclude>
+    <ClInclude Include="src\glass\widgets\modals.inc"><Filter>glass\widgets</Filter></ClInclude>
+    <ClInclude Include="src\glass\widgets\widgets_core.inc"><Filter>glass\widgets</Filter></ClInclude>
+    <ClInclude Include="src\glass\widgets\widgets_extra.inc"><Filter>glass\widgets</Filter></ClInclude>
+    <ClInclude Include="src\glass\widgets\widgets_input.inc"><Filter>glass\widgets</Filter></ClInclude>
+    <ClInclude Include="src\glass\widgets\widgets_misc.inc"><Filter>glass\widgets</Filter></ClInclude>
+    <None Include="..\READ ME FIRST.txt"><Filter>Files</Filter></None>
+    <None Include="README.txt"><Filter>Files</Filter></None>
+  </ItemGroup>
+</Project>

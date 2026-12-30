@@ -1,0 +1,115 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{5A1D7C10-0002-4C56-9B1E-0C1100000002}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <TargetName>CV1Redone</TargetName>
+    <OutDir>$(MSBuildProjectDirectory)\..\frontend\build\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\..\frontend\build\CV1Redone\</IntDir>
+    <LocalDebuggerCommand>$(MSBuildProjectDirectory)\..\CV1 Redone.exe</LocalDebuggerCommand>
+    <LocalDebuggerWorkingDirectory>$(MSBuildProjectDirectory)\..</LocalDebuggerWorkingDirectory>
+    <DebuggerFlavor>WindowsLocalDebugger</DebuggerFlavor>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <WarningLevel>Level4</WarningLevel>
+      <ConformanceMode>true</ConformanceMode>
+      <SDLCheck>false</SDLCheck>
+      <Optimization>MaxSpeed</Optimization>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <PreprocessorDefinitions>NDEBUG;NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>src;src\glass;third_party\imgui;third_party\imgui\backends;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalDependencies>d3d11.lib;dxgi.lib;d3dcompiler.lib;dxguid.lib;dwmapi.lib;magnification.lib;winmm.lib;windowscodecs.lib;cfgmgr32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <!-- Without this the file would carry the path of this folder, user name and all. -->
+      <AdditionalOptions>/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ResourceCompile Include="app.rc" />
+    <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\ui.cpp" />
+    <ClCompile Include="src\drag_layer.cpp" />
+    <ClCompile Include="src\glass_config.cpp" />
+    <ClCompile Include="src\glass\glass.cpp" />
+    <ClCompile Include="src\glass\backdrop.cpp" />
+    <ClCompile Include="src\glass\screen_grab.cpp" />
+    <ClCompile Include="src\sensor_cam.cpp" />
+    <ClCompile Include="src\driver.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\common.h" />
+    <ClInclude Include="src\device_icons.h" />
+    <ClInclude Include="src\drag_layer.h" />
+    <ClInclude Include="src\driver.h" />
+    <ClInclude Include="src\glass_config.h" />
+    <ClInclude Include="src\glass_template.inc" />
+    <ClInclude Include="src\headset_icon.inc" />
+    <ClInclude Include="src\sensor_cam.h" />
+    <ClInclude Include="src\touch_left_icon.inc" />
+    <ClInclude Include="src\touch_right_icon.inc" />
+    <ClInclude Include="src\ui.h" />
+    <ClInclude Include="src\glass\backdrop.h" />
+    <ClInclude Include="src\glass\fonts_embedded.h" />
+    <ClInclude Include="src\glass\glass.h" />
+    <ClInclude Include="src\glass\screen_grab.h" />
+    <ClInclude Include="src\glass\shaders.h" />
+    <ClInclude Include="src\glass\spring.h" />
+    <ClInclude Include="src\glass\widgets\audio.inc" />
+    <ClInclude Include="src\glass\widgets\chrome.inc" />
+    <ClInclude Include="src\glass\widgets\fields_color.inc" />
+    <ClInclude Include="src\glass\widgets\list.inc" />
+    <ClInclude Include="src\glass\widgets\modals.inc" />
+    <ClInclude Include="src\glass\widgets\widgets_core.inc" />
+    <ClInclude Include="src\glass\widgets\widgets_extra.inc" />
+    <ClInclude Include="src\glass\widgets\widgets_input.inc" />
+    <ClInclude Include="src\glass\widgets\widgets_misc.inc" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\READ ME FIRST.txt" />
+    <None Include="README.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="imgui.vcxproj">
+      <Project>{5A1D7C10-0001-4C56-9B1E-0C1100000001}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\driver\redone\SteamVR driver.vcxproj">
+      <Project>{5A1D7C10-0003-4C56-9B1E-0C1100000003}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+    <ProjectReference Include="..\driver\redone\Show tracking.vcxproj">
+      <Project>{5A1D7C10-0004-4C56-9B1E-0C1100000004}</Project>
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- Puts it where the app and SteamVR look for it. -->
+  <Target Name="Place" AfterTargets="Build" Inputs="$(TargetPath)" Outputs="$(MSBuildProjectDirectory)\..\CV1 Redone.exe">
+    <Exec Command="call &quot;$(MSBuildProjectDirectory)\..\frontend\place.bat&quot; &quot;$(TargetPath)&quot; &quot;$(MSBuildProjectDirectory)\..\CV1 Redone.exe&quot;" />
+  </Target>
+</Project>

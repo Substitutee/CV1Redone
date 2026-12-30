@@ -1,0 +1,60 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Files" />
+    <Filter Include="openvr" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="src\cv1.cpp"></ClCompile>
+    <ClCompile Include="src\steamvr.cpp"></ClCompile>
+    <ClCompile Include="src\usbdriver.cpp"></ClCompile>
+    <ClCompile Include="src\headset.cpp"></ClCompile>
+    <ClCompile Include="src\sound.cpp"></ClCompile>
+    <ClCompile Include="src\tether.cpp"></ClCompile>
+    <ClCompile Include="src\video.cpp"></ClCompile>
+    <ClCompile Include="src\pair.cpp"></ClCompile>
+    <ClCompile Include="src\touch.cpp"></ClCompile>
+    <ClCompile Include="src\steamcard.cpp"></ClCompile>
+    <ClCompile Include="src\driver_steamvr.cpp"></ClCompile>
+    <ClCompile Include="src\tracker.cpp"></ClCompile>
+    <ClCompile Include="src\sensortrackingcheck.cpp"></ClCompile>
+    <ClCompile Include="src\lights.cpp"></ClCompile>
+    <ClInclude Include="src\battery.h"></ClInclude>
+    <ClInclude Include="src\camera.h"></ClInclude>
+    <ClInclude Include="src\controller.h"></ClInclude>
+    <ClInclude Include="src\cv1.h"></ClInclude>
+    <ClInclude Include="src\cv1_errors.inc"></ClInclude>
+    <ClInclude Include="src\fusion.h"></ClInclude>
+    <ClInclude Include="src\headset.h"></ClInclude>
+    <ClInclude Include="src\hid.h"></ClInclude>
+    <ClInclude Include="src\imu.h"></ClInclude>
+    <ClInclude Include="src\lens.h"></ClInclude>
+    <ClInclude Include="src\lights.h"></ClInclude>
+    <ClInclude Include="src\pair.h"></ClInclude>
+    <ClInclude Include="src\paired.h"></ClInclude>
+    <ClInclude Include="src\pose.h"></ClInclude>
+    <ClInclude Include="src\power.h"></ClInclude>
+    <ClInclude Include="src\sensor.h"></ClInclude>
+    <ClInclude Include="src\sensortrackingcheck.h"></ClInclude>
+    <ClInclude Include="src\sight.h"></ClInclude>
+    <ClInclude Include="src\sound.h"></ClInclude>
+    <ClInclude Include="src\steamcard.h"></ClInclude>
+    <ClInclude Include="src\steamvr.h"></ClInclude>
+    <ClInclude Include="src\tape.h"></ClInclude>
+    <ClInclude Include="src\tether.h"></ClInclude>
+    <ClInclude Include="src\touch.h"></ClInclude>
+    <ClInclude Include="src\touch_body.h"></ClInclude>
+    <ClInclude Include="src\touch_input.h"></ClInclude>
+    <ClInclude Include="src\tracker.h"></ClInclude>
+    <ClInclude Include="src\vec.h"></ClInclude>
+    <ClInclude Include="src\vibration.h"></ClInclude>
+    <ClInclude Include="src\video.h"></ClInclude>
+    <ClInclude Include="src\openvr\openvr_driver.h"><Filter>openvr</Filter></ClInclude>
+    <None Include="steamvr\driver.vrdrivermanifest"><Filter>Files</Filter></None>
+    <None Include="steamvr\resources\driver.vrresources"><Filter>Files</Filter></None>
+    <None Include="steamvr\resources\rendermodels\camera\camera.mtl"><Filter>Files</Filter></None>
+    <None Include="steamvr\resources\rendermodels\camera\camera.obj"><Filter>Files</Filter></None>
+    <None Include="steamvr\resources\rendermodels\camera\camera.png"><Filter>Files</Filter></None>
+    <None Include="steamvr\resources\rendermodels\camera\camera_spec.png"><Filter>Files</Filter></None>
+  </ItemGroup>
+</Project>

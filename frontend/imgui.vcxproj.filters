@@ -1,0 +1,22 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="backends" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="third_party\imgui\imgui.cpp"></ClCompile>
+    <ClCompile Include="third_party\imgui\imgui_draw.cpp"></ClCompile>
+    <ClCompile Include="third_party\imgui\imgui_tables.cpp"></ClCompile>
+    <ClCompile Include="third_party\imgui\imgui_widgets.cpp"></ClCompile>
+    <ClCompile Include="third_party\imgui\backends\imgui_impl_dx11.cpp"><Filter>backends</Filter></ClCompile>
+    <ClCompile Include="third_party\imgui\backends\imgui_impl_win32.cpp"><Filter>backends</Filter></ClCompile>
+    <ClInclude Include="third_party\imgui\imconfig.h"></ClInclude>
+    <ClInclude Include="third_party\imgui\imgui.h"></ClInclude>
+    <ClInclude Include="third_party\imgui\imgui_internal.h"></ClInclude>
+    <ClInclude Include="third_party\imgui\imstb_rectpack.h"></ClInclude>
+    <ClInclude Include="third_party\imgui\imstb_textedit.h"></ClInclude>
+    <ClInclude Include="third_party\imgui\imstb_truetype.h"></ClInclude>
+    <ClInclude Include="third_party\imgui\backends\imgui_impl_dx11.h"><Filter>backends</Filter></ClInclude>
+    <ClInclude Include="third_party\imgui\backends\imgui_impl_win32.h"><Filter>backends</Filter></ClInclude>
+  </ItemGroup>
+</Project>

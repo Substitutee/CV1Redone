@@ -1,0 +1,68 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{5A1D7C10-0004-4C56-9B1E-0C1100000004}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <TargetName>sensortrackingcheck</TargetName>
+    <OutDir>$(MSBuildProjectDirectory)\..\..\frontend\build\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\..\..\frontend\build\sensortrackingcheck\</IntDir>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <WarningLevel>Level4</WarningLevel>
+      <ConformanceMode>true</ConformanceMode>
+      <SDLCheck>false</SDLCheck>
+      <Optimization>MaxSpeed</Optimization>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <PreprocessorDefinitions>NDEBUG;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <AdditionalDependencies>cfgmgr32.lib;hid.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <!-- Without this the file would carry the path of this folder, user name and all. -->
+      <AdditionalOptions>/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="src\sensortrackingcheck.cpp" />
+    <ClCompile Include="src\lights.cpp" />
+    <ClCompile Include="src\room.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\sensor.h" />
+    <ClInclude Include="src\sensortrackingcheck.h" />
+    <ClInclude Include="src\lights.h" />
+    <ClInclude Include="src\room.h" />
+    <ClInclude Include="src\sight.h" />
+    <ClInclude Include="src\imu.h" />
+    <ClInclude Include="src\hid.h" />
+    <ClInclude Include="src\vec.h" />
+    <ClInclude Include="src\pose.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- Puts it where the app and SteamVR look for it. -->
+  <Target Name="Place" AfterTargets="Build" Inputs="$(TargetPath)" Outputs="$(MSBuildProjectDirectory)\..\..\driver\redone\sensortrackingcheck.dll">
+    <Exec Command="call &quot;$(MSBuildProjectDirectory)\..\..\frontend\place.bat&quot; &quot;$(TargetPath)&quot; &quot;$(MSBuildProjectDirectory)\..\..\driver\redone\sensortrackingcheck.dll&quot;" />
+  </Target>
+</Project>
