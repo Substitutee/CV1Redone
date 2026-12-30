@@ -289,7 +289,7 @@ public:
     }
 
     // The pixels of the next picture, or null if none came in time. Valid until Release().
-    const BYTE* Next(DWORD timeout, bool newest = true) {
+    const BYTE* Next(DWORD timeout, bool newest = true, bool linear = false) {
         // Too slow for all of them: straight to the newest. An old one would only hold up the next.
         while (newest && requests_[(turn_ + 1) % kRequests].pending && WaitForSingleObject(requests_[(turn_ + 1) % kRequests].ov.hEvent, 0) == WAIT_OBJECT_0) {
             DWORD skipped = 0;
@@ -324,7 +324,9 @@ public:
             }
             if (gray) {   // makes up for the lower gain
                 bright_.resize(kPixels);
-                for (DWORD i = 0; i < kPixels; ++i) bright_[i] = (BYTE)std::min(255, gray[i] * 2);
+                // Calibration needs both levels of the blink code, including bright cores.
+                if (linear) std::memcpy(bright_.data(), gray, kPixels);
+                else for (DWORD i = 0; i < kPixels; ++i) bright_[i] = (BYTE)std::min(255, gray[i] * 2);
                 Clean(bright_.data());
                 gray = bright_.data();
             }

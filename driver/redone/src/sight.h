@@ -5,6 +5,7 @@
 
 struct Sight {
     int dots = 0;
+    bool phaseConfirmed = false;  // headset geometry and readable LED codes agree
     bool rear = false;           // the flexible strap is visible but cannot anchor room geometry
     Pose pose;                  // from the headset to the sensor's camera
     std::vector<Pair> pairs;    // which light is which dot
@@ -14,7 +15,7 @@ struct Sight {
 Stc* StcWith(const Model& headset, bool calibrating = false);   // does not talk to the headset itself; close it with StcClose
 // True if the headset is in this picture. near_by: where it should be, if that is known; then the step can stay -1.
 // Calibration can also report visibility before sync. Only use step >= 0 for shared flashes.
-bool StcSight(Stc*, const unsigned char* gray, Sight& out, const Pose* near_by = nullptr);
+bool StcSight(Stc*, const unsigned char* gray, Sight& out, const Pose* near_by = nullptr, int calibrationStep = -1);
 Lens StcLensOf(const Stc*);
 
 // A controller in the picture StcSight looked at last. Its lights do not blink, but its motion sensor knows which way is up.

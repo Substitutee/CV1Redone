@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <deque>
 #include <mutex>
+#include <limits>
 #include <thread>
 
 namespace {
@@ -34,6 +35,34 @@ bool SteamVrRuns() {
     if (h) CloseHandle(h);
     return h != nullptr;
 }
+
+// Each synced camera receives one picture per flash, but USB delivery delays differ.
+// Only a verified headset can anchor the cycle. Carry timing, never a previous pose.
+struct FlashClock {
+    double anchor = 0;
+    int step = -1, frames = 0;
+    int Estimate(double received) const {
+        const double elapsed = (received - anchor) / kFlash;
+        if (step < 0 || std::fabs(elapsed) > 12) return -1;
+        const int offset = (int)std::round(elapsed);
+        if (std::fabs(elapsed - offset) > 0.3) return -1;
+        return (step + offset + 20) % 10;
+    }
+    int Next(double received) {
+        if (step < 0) return -1;
+        ++frames;
+        if (frames > 52 || std::fabs((received - anchor) / kFlash - frames) > 0.4) {
+            step = -1;   // stale, dropped or duplicate picture: use local code votes again
+            return -1;
+        }
+        return (step + frames) % 10;
+    }
+    void Confirm(double received, int current) {
+        anchor = received;
+        step = current;
+        frames = 0;
+    }
+};
 
 class RoomFinder {
 public:
@@ -152,9 +181,12 @@ private:
             }
             if (note != std::string(Read().note)) Note(note);
             // First a quick answer, from wherever the headset is. Then better ones, as it gets to other places.
-            const int places = std::min(kPlaces, PlacesNow((int)eyes.size()));
+            const int places = std::min(kPlaces, Places(kept_, (int)eyes.size()));
+            const bool reachedTarget = places == kPlaces && most < kPlaces;
             if (places > most) { most = places; grew = now; }
-            if (have >= kNeed && kept >= tried + 5 && (!solved_ || (places >= std::min(kPlaces, fitted + 4) && kept >= tried + 20))) {
+            // Test the full set as soon as it arrives, even at the end of a short sweep.
+            const bool nextBatch = solved_ ? places >= std::min(kPlaces, fitted + 4) && kept >= tried + 20 : kept >= tried + 5;
+            if (have >= kNeed && (reachedTarget || nextBatch)) {
                 tried = kept;
                 int from = 0;
                 if (Work(eyes, from)) { if (!solved_) grew = Now(); solved_ = true; fitted = from; }
@@ -202,6 +234,14 @@ private:
     }
 
     // Pictures of one sensor, until it is over. If it is busy or drops out, again and again.
+    // Use a recent verified flash from another camera to bootstrap decoding.
+    // Compare capture timestamps, not thread order. A hint never supplies a pose.
+    FlashClock reference_;
+    int SharedStep(double received) {
+        std::lock_guard<std::mutex> l(lock_);
+        return reference_.Estimate(received);
+    }
+
     void Watch(Eye* e, int number) {
         while (!quit_ && !stop_) {
             // Wait for the outgoing camera to close its USB stream before opening the next one.
@@ -216,11 +256,12 @@ private:
                 StcLens(look.get(), dev.LensData().data());
                 { std::lock_guard<std::mutex> l(lock_); e->lens = StcLensOf(look.get()); e->known = true; }
                 dev.Synced(id_);
+                FlashClock flashes;
                 double last = Now();
                 while (!quit_ && !stop_ && paused_ != number) {
                     // Keep consecutive flashes for the ten-frame LED codes, even if
                     // another USB transfer completed while processing the last one.
-                    const BYTE* gray = dev.Next(100, false);
+                    const BYTE* gray = dev.Next(100, false, true);
                     const double now = Now();
                     if (!gray) {
                         if (now - last > 3) throw SensorError("The sensor hears no flashes from the headset", CV1_NO_PICTURE, 0);
@@ -230,7 +271,10 @@ private:
                     { std::lock_guard<std::mutex> l(lock_); e->error.clear(); e->shortages = 0; }
                     const double received = dev.came();
                     Sight s;
-                    const bool found = StcSight(look.get(), gray, s);
+                    int hint = flashes.Next(received);
+                    if (hint < 0) hint = SharedStep(received);
+                    const bool found = StcSight(look.get(), gray, s, nullptr, hint);
+                    if (found && s.phaseConfirmed) flashes.Confirm(received, s.step);
                     dev.Release();
                     if (s.dots >= 4) e->last_pattern = now;
                     if (s.rear) e->last_rear = now;
@@ -249,12 +293,14 @@ private:
         }
     }
 
-    // The flash a picture shows. The code says which of ten, the clock which ten: sensors on USB 2 are a flash later.
+    // The code identifies the step. The timestamp identifies the ten-flash cycle.
     void Add(int sensor, double now, Sight s) {
         std::lock_guard<std::mutex> l(lock_);
+        if (s.phaseConfirmed && now > reference_.anchor) reference_.Confirm(now, s.step);
         if (phase_ < 0) { phase_ = s.step; zero_ = now; }
         const double flash = (now - zero_) / kFlash + phase_;
         const long long number = s.step + 10 * std::llround((flash - s.step) / 10);
+        if (number <= closedThrough_) return;   // a delayed repeat cannot count twice
         V3 up;
         double near_by = 0.01;
         for (const auto& u : ups_) if (std::fabs(u.first - (now - kLate)) < near_by) { near_by = std::fabs(u.first - (now - kLate)); up = u.second; }
@@ -273,28 +319,44 @@ private:
         if (std::none_of(m.seen.begin(), m.seen.end(), [&](const Seen& e) { return e.sensor == sensor; })) m.seen.push_back({ sensor, s.pose, std::move(s.pairs), wrong });
     }
 
-    int PlacesNow(int sensors) { std::lock_guard<std::mutex> l(lock_); return Places(kept_, sensors); }
-
-    // Takes the flashes no other sensor will add to any more. Returns how many there are for the sensors that share the fewest.
-    int Collect(int sensors, size_t& kept) {
-        std::lock_guard<std::mutex> l(lock_);
-        const long long newest = open_.empty() ? 0 : open_.rbegin()->first;
-        while (!open_.empty() && open_.begin()->first < newest - 10) {
-            Moment m = std::move(open_.begin()->second);
-            open_.erase(open_.begin());
-            if ((sensors > 1 && m.seen.size() < 2) || std::all_of(m.seen.begin(), m.seen.end(), [](const Seen& e) { return e.wrong; })) continue;
-            std::sort(m.seen.begin(), m.seen.end(), [](const Seen& a, const Seen& b) { return a.sensor < b.sensor; });
-            kept_.push_back(std::move(m));
-            ++added_;
-            if (kept_.size() <= 400) continue;
-            // Too many: the oldest goes of the place that has the most.
-            size_t crowd = 0, from = 0;
-            for (size_t i = 0; i < kept_.size(); ++i) {
-                const size_t c = std::count_if(kept_.begin(), kept_.end(), [&](const Moment& k) { return SamePlace(k, kept_[i]); });
-                if (c > crowd) { crowd = c; from = i; }
-            }
-            kept_.erase(kept_.begin() + from);
+    // Only the collector owns kept_. Never block camera and IMU input while pruning it.
+    void Keep(Moment m) {
+        if (std::all_of(m.seen.begin(), m.seen.end(), [](const Seen& e) { return e.wrong; })) return;
+        std::sort(m.seen.begin(), m.seen.end(), [](const Seen& a, const Seen& b) { return a.sensor < b.sensor; });
+        // Cache the same pairwise counts used to evict the oldest of the most crowded views.
+        // Only pairs involving the incoming or outgoing flash can change.
+        int count = 1;
+        for (size_t i = 0; i < kept_.size(); ++i) if (SamePlace(kept_[i], m)) {
+            ++crowd_[i];
+            ++count;
         }
+        kept_.push_back(std::move(m));
+        crowd_.push_back(count);
+        ++added_;
+        if (kept_.size() <= 400) return;
+        const size_t from = std::max_element(crowd_.begin(), crowd_.end()) - crowd_.begin();
+        for (size_t i = 0; i < kept_.size(); ++i)
+            if (SamePlace(kept_[from], kept_[i])) --crowd_[i];
+        kept_.erase(kept_.begin() + from);
+        crowd_.erase(crowd_.begin() + from);
+    }
+
+    int Collect(int sensors, size_t& kept) {
+        std::vector<Moment> ready;
+        {
+            std::lock_guard<std::mutex> l(lock_);
+            const long long newest = open_.empty() ? 0 : open_.rbegin()->first;
+            while (!open_.empty()) {
+                auto first = open_.begin();
+                // Incomplete flashes still get ten intervals for slower sensors to catch up.
+                if ((int)first->second.seen.size() < sensors && first->first >= newest - 10) break;
+                if (sensors == 1 || first->second.seen.size() >= 2)
+                    ready.push_back(std::move(first->second));
+                closedThrough_ = first->first;
+                open_.erase(first);
+            }
+        }
+        for (auto& m : ready) Keep(std::move(m));
         kept = added_;
         std::vector<std::vector<int>> links(sensors, std::vector<int>(sensors));
         for (const Moment& m : kept_) for (const Seen& a : m.seen) for (const Seen& b : m.seen) if (a.sensor != b.sensor) ++links[a.sensor][b.sensor];
@@ -303,12 +365,11 @@ private:
 
     // Works it out from what there is and saves it. False if that is not good enough yet.
     bool Work(const std::vector<std::unique_ptr<Eye>>& eyes, int& places) {
-        std::vector<Moment> moments;
+        auto moments = solved_ ? Spread(kept_, kEach) : kept_;
         std::vector<Lens> lenses;
         std::vector<std::string> serials;
         {
             std::lock_guard<std::mutex> l(lock_);
-            moments = solved_ ? Spread(kept_, kEach) : kept_;
             for (const auto& e : eyes) { if (!e->known) return false; lenses.push_back(e->lens); serials.push_back(e->serial); }
         }
         const Solved s = SolveRoom(std::move(moments), lenses);
@@ -328,7 +389,9 @@ private:
         std::snprintf(when, sizeof(when), "%04d-%02d-%02d %02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
         f.layout.when = when;
         // If nothing seems to have moved, one made from more places is the better one, and stays.
-        const bool older = !written_ && f.kept && f.moved.empty() && std::min(kPlaces, before_[0].places) > places && f.layout.sensors.size() == before_[0].sensors.size();
+        const bool sameSetup = !written_ && f.kept && f.moved.empty() && f.layout.sensors.size() == before_[0].sensors.size();
+        const bool older = sameSetup && (std::min(kPlaces, before_[0].places) > places ||
+            (before_[0].places >= kPlaces && !exact_));
         const bool saved = older || SaveLayout(file_, f.layout, written_);
         written_ = written_ || (saved && !older);
         std::lock_guard<std::mutex> l(lock_);
@@ -345,11 +408,13 @@ private:
     }
 
     const std::wstring file_;
-    std::mutex lock_;   // for everything below but the atomics, headset_ and id_
+    std::mutex lock_;   // shared readings, pending flashes, and published status
     RoomState state_{};
     std::deque<std::pair<double, V3>> ups_;
     std::map<long long, Moment> open_;   // by number of the flash; other sensors may still add to them
+    long long closedThrough_ = (std::numeric_limits<long long>::min)();
     std::vector<Moment> kept_;
+    std::vector<int> crowd_;
     struct Vote { Pose pose; int count; };
     std::vector<Vote> votes_[kRoomSensors];      // places each sensor saw the headset in, and how often they counted
     std::vector<V3> ups_seen_[kRoomSensors];     // where up was then

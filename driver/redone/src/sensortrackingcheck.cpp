@@ -338,7 +338,9 @@ struct Stc {
     // for where the clock is; flickering lamps vote at random and even out.
     float votes[10]{};
     unsigned clock = 0;
+    int calibrationStep = -1;
     int Step() const {   // -1 while unclear
+        if (calibrating && calibrationStep >= 0) return calibrationStep;
         int best = 0; float second = 0;
         for (int i = 1; i < 10; ++i) if (votes[i] > votes[best]) best = i;
         for (int i = 0; i < 10; ++i) if (i != best) second = std::max(second, votes[i]);
@@ -782,7 +784,9 @@ STC_API int StcLook(Stc* t, const unsigned char* gray, StcFound found[STC_KINDS]
 
 // ---- For room.cpp: several sensors at once ----
 Stc* StcWith(const Model& headset, bool calibrating) { Stc* t = new Stc(false); t->calibrating = calibrating; t->lights.Give(0, headset); return t; }
-bool StcSight(Stc* t, const unsigned char* gray, Sight& out, const Pose* near_by) {
+bool StcSight(Stc* t, const unsigned char* gray, Sight& out, const Pose* near_by, int calibrationStep) {
+    t->calibrationStep = calibrationStep;
+    out.phaseConfirmed = false;
     if (Body& h = t->bodies[0]; near_by && (!h.locked || h.lost)) {   // out of sight: look where it should be by now
         h.pose = h.before = *near_by;
         h.steady = false;
@@ -797,6 +801,8 @@ bool StcSight(Stc* t, const unsigned char* gray, Sight& out, const Pose* near_by
         out.rear = t->bodies[1].locked && !t->bodies[1].lost;
     }
     if (!b.locked || b.lost || (out.step < 0 && !near_by && !t->calibrating)) return false;
+    if (t->calibrating && out.step >= 0 && b.match.pairs.size() >= 5 && b.match.miss < 1.5)
+        out.phaseConfirmed = t->Agree(b, b.match) >= 3;
     out.pose = b.pose; out.pairs = b.match.pairs; out.miss = b.match.miss;
     return true;
 }
