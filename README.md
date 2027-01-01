@@ -48,3 +48,7 @@ __sensor tab__
 __driver tab__
 
 <img width="922" height="676" alt="image" src="https://github.com/user-attachments/assets/09f125f2-8b58-44f6-81ad-4da1ed968ad0" />
+
+# the big c
+
+i paid someone to do most of this for me so i want to credit it, the name is "the big c" idk thats what they told me
