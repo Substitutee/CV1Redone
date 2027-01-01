@@ -1,7 +1,7 @@
 #pragma once
 
 // Increase once per public package. app.rc embeds this in the EXE for Package.cs.
-#define CV1_BUILD 2001
+#define CV1_BUILD 2002
 
 #ifndef RC_INVOKED
 #include "common.h"
@@ -38,14 +38,22 @@ inline int Check() {
     Http session{WinHttpOpen(L"CV1Redone", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.h || !WinHttpSetTimeouts(session.h, 4000, 4000, 4000, 5000)) return 0;
-    Http host{WinHttpConnect(session.h, L"raw.githubusercontent.com", INTERNET_DEFAULT_HTTPS_PORT, 0)};
+    Http host{WinHttpConnect(session.h, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0)};
     if (!host.h) return 0;
-    Http request{WinHttpOpenRequest(host.h, L"GET", L"/Substitutee/CV1Redone/packages/version.txt",
+    // The raw branch URL can serve a superseded version after a rollback.
+    // Read the file directly by repository ID with a fresh cache key per check.
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    wchar_t path[128];
+    swprintf_s(path, L"/repositories/1517421953/contents/version.txt?ref=packages&check=%08lx%08lx",
+               now.dwHighDateTime, now.dwLowDateTime);
+    Http request{WinHttpOpenRequest(host.h, L"GET", path,
                                     nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                     WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH)};
     DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     if (!request.h || !WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)) ||
-        !WinHttpSendRequest(request.h, nullptr, 0, nullptr, 0, 0, 0) ||
+        !WinHttpSendRequest(request.h, L"Accept: application/vnd.github.raw+json\r\nCache-Control: no-cache\r\n",
+                            (DWORD)-1L, nullptr, 0, 0, 0) ||
         !WinHttpReceiveResponse(request.h, nullptr)) return 0;
     DWORD status = 0, size = sizeof(status);
     if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
