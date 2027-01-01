@@ -28,6 +28,8 @@ constexpr double kGoodEnough = STC_GOOD;   // stop searching from this score
 
 struct Dot2 {
     P2 at; double glow = 0; float w = 0, h = 0;
+    P2 refinement{}; // additional centroid precision for the second view
+    P2 center() const { return { at.x + refinement.x, at.y + refinement.y }; }
     int id = 0;                      // stays the same while the dot is followed
     std::array<float, 10> past{};    // brightness in the last ten pictures
     int seen = 0;
@@ -41,18 +43,26 @@ bool Differs(int blink, int code) { return blink >= 0 && code >= 0 && Bits(blink
 
 // Middle, size and brightness of one dot: the pixels from floor up in this box and a little around it.
 void Measure(const unsigned char* g, int x0, int y0, int x1, int y1, int floor, int around, std::vector<Dot2>& out) {
-    double s = 0, sx = 0, sy = 0;
+    double s = 0, sx = 0, sy = 0, bx = 0, by = 0;
     int n = 0, lx = kW, hx = 0, ly = kH, hy = 0;
     for (int y = std::max(0, y0 - around); y < std::min(kH, y1 + around); ++y)
         for (int x = std::max(0, x0 - around); x < std::min(kW, x1 + around); ++x) {
             const int v = g[y * kW + x];
             if (v < floor) continue;
             s += v; sx += (double)v * x; sy += (double)v * y; ++n;
+            bx += x; by += y;
             lx = std::min(lx, x); hx = std::max(hx, x); ly = std::min(ly, y); hy = std::max(hy, y);
         }
     if (n < 3) return;
     Dot2 d;
     d.at = { sx / s, sy / s };
+    // Subtract the threshold pedestal so edge pixels enter the centroid
+    // continuously. Split or very bright blobs keep the original center.
+    const double mass = s - n * floor;
+    if (around && n >= 4 && mass > n * 18 && s < n * 235 && hx - lx < 8 && hy - ly < 8) {
+        const P2 core{ (sx - bx * floor) / mass, (sy - by * floor) / mass };
+        if (Dist(core, d.at) <= 0.25) d.refinement = { core.x - d.at.x, core.y - d.at.y };
+    }
     // Brightness is always measured the same way, or a dot would seem to blink when only its size changes.
     for (int y = std::max(0, y0 - 4); y < std::min(kH, y1 + 4); ++y)
         for (int x = std::max(0, x0 - 4); x < std::min(kW, x1 + 4); ++x) { const int v = g[y * kW + x]; if (v >= 20) d.glow += v; }
@@ -858,7 +868,7 @@ V3 Vertical(const HandGuess& g, V3 up) {
 }
 }  // namespace
 
-bool StcHandNear(Stc* t, const Model& hand, const HandGuess& g, const std::vector<char>& taken, HandSight& out) {
+bool StcHandNear(Stc* t, const Model& hand, const HandGuess& g, const std::vector<char>& taken, HandSight& out, bool confirm) {
     const double px = g.stray * t->lens.f / std::max(0.2, g.lights.t.z);   // the same on the picture
     const bool lost = px > 8;
     // Just seen: the motion sensor knows within a millimetre or two where it went.
@@ -906,7 +916,17 @@ bool StcHandNear(Stc* t, const Model& hand, const HandGuess& g, const std::vecto
         std::sort(spots.begin(), spots.end(), [](auto& a, auto& b) { return a.hits > b.hits; });
         for (size_t i = 0; i < spots.size() && i < 8; ++i) attempt(spots[i].p, 6);
     }
-    if (best.pairs.size() < (lost ? 5u : 3u) || best.pairs.size() < (lost ? 0.75 : 0.6) * best.expected) return false;
+    if (best.pairs.size() < (lost ? 5u : 3u) || best.pairs.size() < (lost ? 0.75 : 0.6) * best.expected) {
+        // An edge-on ring can have fewer than five visible lights. Confirm only
+        // directly at the IMU prediction, without fitting a new pose to three dots.
+        if (!confirm || !lost || g.afresh || g.unseen >= 0.08) return false;
+        Match direct = Explain(g.lights, hand, t->dots, taken, t->lens, 1.8);
+        if (direct.expected < 3 || direct.expected > 4 || direct.pairs.size() != direct.expected ||
+            direct.miss >= 1.0) return false;
+        for (int d : direct.dots) if (t->dots[d].room) return false;
+        Fill(out, g.lights, std::move(direct));
+        return true;
+    }
     Fill(out, at, std::move(best));
     return true;
 }
@@ -1012,5 +1032,87 @@ bool StcHandSearch(Stc* t, const Model& hand, const HandGuess& g, const std::vec
     }
     if (top < 0.75 || rival > top - 0.08) return false;
     Fill(out, at, std::move(best));
+    return true;
+}
+
+// A second view can still measure range when it cannot solve an entire pose.
+// Slide the known ring along the first sensor's bearing. Only unmatched dots
+// vote, and each light and dot can vote at most once for any given distance.
+bool StcHandRange(Stc* t, const Model& hand, const Pose& pose, V3 axis,
+                  const std::vector<char>& taken, double& delta, std::optional<double>* strong) {
+    if (strong) strong->reset();
+    if (pose.t.z < 0.3 || Len(Cross(axis, Unit(pose.t))) < 0.35 || taken.size() != t->dots.size() || taken.size() < 3) return false;
+    constexpr int radius = 36;
+    constexpr double step = 0.002;
+    struct Arc { V3 point; std::vector<int> dots; };
+    std::vector<Arc> arcs;
+    for (const auto& light : hand) {
+        const V3 p = pose(light.pos);
+        if (p.z < 0.2 || -Dot(pose.Turn(light.facing), Unit(p)) < 0.15) continue;
+        const P2 a = t->lens.Project(p - axis * (radius * step));
+        const P2 b = t->lens.Project(p + axis * (radius * step));
+        Arc arc{p, {}};
+        for (int i = 0; i < (int)taken.size(); ++i) {
+            if (taken[i] || t->dots[i].room) continue;
+            const P2 d = t->dots[i].at;
+            if (d.x < std::min(a.x,b.x) - 3 || d.x > std::max(a.x,b.x) + 3 ||
+                d.y < std::min(a.y,b.y) - 3 || d.y > std::max(a.y,b.y) + 3) continue;
+            arc.dots.push_back(i);
+        }
+        if (!arc.dots.empty()) arcs.push_back(std::move(arc));
+    }
+    if (arcs.size() < 3) return false;
+    struct Fit { double score = 0; int count = 0; };
+    Fit fits[2 * radius + 1];
+    std::vector<int> used(taken.size(), -1);
+    int best = 0;
+    for (int k = 0; k <= 2 * radius; ++k) {
+        const V3 shift = axis * ((k - radius) * step);
+        Fit& fit = fits[k];
+        for (const Arc& arc : arcs) {
+            const P2 u = t->lens.Project(arc.point + shift);
+            int match = -1;
+            double dist = 4;
+            for (int i : arc.dots) {
+                if (used[i] == k) continue;
+                const P2 q = strong ? t->dots[i].center() : t->dots[i].at;
+                const double dx = q.x - u.x, dy = q.y - u.y, d = dx * dx + dy * dy;
+                if (d < dist) { dist = d; match = i; }
+            }
+            if (match < 0) continue;
+            used[match] = k;
+            fit.score += 1 / (1 + dist);
+            ++fit.count;
+        }
+        if (fit.score > fits[best].score) best = k;
+    }
+    // When a partial view has several plausible peaks, prefer the one
+    // supported by more distinct LEDs for the slower, multi-flash test.
+    if (strong) {
+        int most = 0;
+        auto support = [](const Fit& f) { return f.score + 0.35 * f.count; };
+        for (int i = 1; i <= 2 * radius; ++i)
+            if (support(fits[i]) > support(fits[most])) most = i;
+        if (most > 0 && most < 2 * radius && fits[most].count >= 5 && fits[most].score >= 1.5) {
+            double rival = 0;
+            for (int i = 0; i <= 2 * radius; ++i)
+                if (std::abs(i - most) > 5) rival = std::max(rival, support(fits[i]));
+            if (rival < support(fits[most]) * 0.88) {
+                // Interpolate the peak only when the same number of LEDs
+                // supports all three depth samples.
+                const Fit& l = fits[most - 1];
+                const Fit& r = fits[most + 1];
+                const double curve = 2 * fits[most].score - l.score - r.score;
+                double fraction = 0;
+                if (l.count == fits[most].count && r.count == l.count && curve > 0.01)
+                    fraction = std::clamp((r.score - l.score) / (2 * curve), -0.5, 0.5);
+                *strong = (most - radius + fraction) * step;
+            }
+        }
+    }
+    if (best == 0 || best == 2 * radius || fits[best].count < 3 || fits[best].score < 1.25) return false;
+    for (int k = 0; k <= 2 * radius; ++k)
+        if (std::abs(k - best) > 6 && fits[k].score > 0.80 * fits[best].score) return false;
+    delta = (best - radius) * step;
     return true;
 }

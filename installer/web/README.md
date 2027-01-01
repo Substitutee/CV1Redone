@@ -1,19 +1,19 @@
-# CV1 Redone web setup
+# CV1 Redone web installer
 
-Distribute CV1-Redone-Web-Setup.msi once. The MSI fetches CV1-Redone-Package.zip from the latest stable GitHub release at https://github.com/Substitutee/CV1Redone. Publish that ZIP as a release asset with the exact filename. GitHub's automatic source archive is separate.
+Distribute CV1-Redone-Web-Setup.msi version 1.2.1 once. It reads the packages branch of [Substitutee/CV1Redone](https://github.com/Substitutee/CV1Redone). Older installers that use GitHub Releases must be replaced once.
 
-## Release an app update
+## Upload an update
 
-1. Build on Windows x64 with the Visual Studio C++ tools and the sensor package described in BUILD.md.
-2. Run Make Package.bat in this folder. It rebuilds the app and writes CV1-Redone-Package.zip to the project root using the 15 paths in Files.txt. Alternatively, pass the path to a complete built app folder and an output directory to skip rebuilding.
-3. Create a stable GitHub release with a new tag, attach the ZIP, and set it as the latest release. Test a clean install and a repair with the published asset before announcing the release.
+1. Create a branch named **packages** from main the first time. Keep it separate from main.
+2. Run **Make Package.bat** in this directory on the build PC. The script builds the app with Pack.bat and writes two files into **frontend/build/package-upload**. The build requires the sensor files described in BUILD.md. To package an existing build, pass the built app directory and the output directory as arguments.
+3. Open the [packages upload page](https://github.com/Substitutee/CV1Redone/upload/packages). Drag both files from the output folder into the root of that branch. Upload **CV1-Redone-Package.zip** and **CV1-Redone-Package.zip.sha256** together, without extracting or renaming them.
+4. Commit the two files together to packages. The branch is public. Grant write access only to trusted maintainers. No tag, release or merge to main is required.
+5. Close CV1 Redone and SteamVR. Run the MSI to install, or choose **Repair** to pull the current package again. Uninstall works offline. User data stays in Data.
 
-Keep the MSI download link stable. Close CV1 Redone and SteamVR, run the same MSI and choose Repair to fetch the latest package. Uninstall works offline. Windows lists the web setup version separately from the app release tag. The installer follows the release marked latest, even if it is an older build.
+The MSI checks the repository identity, resolves a single commit, fetches both files over HTTPS, verifies the SHA-256 checksum, and accepts only the paths in Files.txt. This protects against a mismatched download. Anyone who can change both files can distribute a new build. The checksum is not a publisher signature. To roll back, restore both files together from a known good commit and run Repair.
 
-## Build the web installer
+## Rebuild the installer
 
-Run Build Web Setup.bat with the path to the WiX 3.14 binary directory containing candle.exe, light.exe and the SDK. Use a Windows computer with .NET Framework 4.7.2 or newer. The original offline installer remains available through the parent directory.
+Run **Build Web Setup.bat** with the WiX 3.14 tools directory containing candle.exe and light.exe. Restore the NuGet packages WixToolset.Dtf.CustomAction and WixToolset.Dtf.WindowsInstaller at version 5.0.2 to the default NuGet global packages directory. The optional fourth argument overrides that directory. The second and third arguments override the icon path and output directory. Use Windows x64 and .NET Framework 4.7.2 or newer. The offline installer remains available via the parent directory.
 
-No MSI rebuild is needed for app changes that keep the same files. If the package layout changes, update Files.txt and the matching directory and removal entries in WebSetup.wxs, then issue a new web MSI with a new ProductCode and a higher installer version. Keep the UpgradeCode.
-
-Setup uses HTTPS, checks the public repository ID, compares the ZIP to GitHub's SHA-256 asset digest and accepts only the listed files. This trusts the maintainers of the repository. It does not verify an independent publisher signature. Restrict release write access. User data stays in the Data subfolder.
+The same web MSI works for app updates with the same file layout. A different layout requires updating Files.txt and the corresponding directory and removal entries in WebSetup.wxs, then building an MSI with a higher installer version and a new ProductCode. Keep the UpgradeCode.

@@ -1,5 +1,6 @@
 // sight.h - what one sensor makes of one picture. Shared inside sensortrackingcheck.dll, not outside.
 #pragma once
+#include <optional>
 #include "lights.h"
 #include "sensortrackingcheck.h"
 
@@ -33,7 +34,13 @@ struct HandGuess {
 struct HandSight { Pose pose; std::vector<Pair> pairs; std::vector<int> dots; double miss = 0; int expected = 0; };
 // Near the guess, which way it is turned being known. taken: from StcFree, minus what the other hand has.
 std::vector<char> StcFree(Stc*);
-bool StcHandNear(Stc*, const Model& hand, const HandGuess& guess, const std::vector<char>& taken, HandSight& out);
+bool StcHandNear(Stc*, const Model& hand, const HandGuess& guess, const std::vector<char>& taken, HandSight& out, bool confirm = false);
 // Anywhere, for at most this long. It goes on where it stopped with the next picture.
 bool StcHandSearch(Stc*, const Model& hand, const HandGuess& guess, const std::vector<char>& taken, double seconds, HandSight& out);
 void StcHandIs(Stc*, const std::vector<int>& dots);   // these dots were one
+
+// Depth along a ray from another sensor, using only unclaimed dots.
+// The optional high-support peak for slow motion is independent of the
+// return value, which indicates whether the moving estimate is available.
+bool StcHandRange(Stc*, const Model& hand, const Pose& pose, V3 axis,
+                  const std::vector<char>& taken, double& delta, std::optional<double>* strong = nullptr);

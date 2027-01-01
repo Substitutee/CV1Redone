@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
- <Product Id="A4470894-60B1-484C-81C8-21824F52D116" Name="CV1 Redone" Language="1033" Version="1.1.0" Manufacturer="CV1 Redone" UpgradeCode="74121EF1-7F56-4275-95AB-87706493E992">
+ <Product Id="9D2827CA-498F-48BC-AD82-62352AB5D037" Name="CV1 Redone" Language="1033" Version="1.2.1" Manufacturer="CV1 Redone" UpgradeCode="74121EF1-7F56-4275-95AB-87706493E992">
   <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
   <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of CV1 Redone is already installed." />
+  <Property Id="MsiLogging" Value="voicewarmupx"/>
   <Media Id="1"/>
   <Binary Id="WebActions" SourceFile="$(var.Actions)"/>
   <CustomAction Id="PreparePackage" BinaryKey="WebActions" DllEntry="Prepare" Execute="immediate" Return="check"/>
@@ -116,14 +117,14 @@
   <CustomAction Id="LaunchApp" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" Return="ignore"/>
   <UI>
    <UIRef Id="WixUI_InstallDir"/>
-   <ProgressText Action="FetchPackage">Downloading and verifying the latest CV1 Redone release from GitHub...</ProgressText>
+   <ProgressText Action="FetchPackage">Downloading and verifying the CV1 Redone package from GitHub...</ProgressText>
    <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="50">NOT Installed AND NOT PATCH</Publish>
    <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="50">1</Publish>
    <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApp" Order="1">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed</Publish>
    <Dialog Id="OptionsDlg" Width="370" Height="270" Title="[ProductName] Setup">
     <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner"/>
     <Control Id="Title" Type="Text" X="15" Y="6" Width="285" Height="16" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Setup options"/>
-    <Control Id="Description" Type="Text" X="25" Y="23" Width="290" Height="16" Transparent="yes" Text="Setup downloads the latest stable version from GitHub."/>
+    <Control Id="Description" Type="Text" X="25" Y="23" Width="290" Height="16" Transparent="yes" Text="Setup downloads the current package from GitHub."/>
     <Control Id="Line" Type="Line" X="0" Y="44" Width="370" Height="0"/>
     <Control Id="Text" Type="Text" X="20" Y="61" Width="330" Height="23" Text="An internet connection is required. To update later, run this installer again and choose Repair."/>
     <Control Id="Desktop" Type="CheckBox" X="20" Y="92" Width="320" Height="18" Property="DESKTOPICON" CheckBoxValue="1" Text="Create a desktop shortcut"/>

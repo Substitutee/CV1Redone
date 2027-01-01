@@ -10,7 +10,7 @@ window.width        = 1000      # logical px (before DPI scaling)
 window.height       = 760
 window.x            = -1        # -1 = center horizontally on the primary screen
 window.y            = -1        # -1 = center vertically
-window.always_on_top = 1        # 0 / 1
+window.always_on_top = 0        # 0 / 1
 
 # ---- Appearance ----------------------------------------------------------
 appearance          = 0         # 0 dark, 1 light

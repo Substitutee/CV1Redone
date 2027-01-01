@@ -9,7 +9,7 @@ struct GlassConfig {
     int    window_height       = 760;
     int    window_x            = -1;
     int    window_y            = -1;
-    int    always_on_top       = 1;
+    int    always_on_top       = 0;
 
     // Appearance
     int    appearance          = 0;     // 0 dark, 1 light

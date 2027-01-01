@@ -8,11 +8,11 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Web.Script.Serialization;
-using Microsoft.Deployment.WindowsInstaller;
+using WixToolset.Dtf.WindowsInstaller;
 
 public static class WebSetup {
     const string Repo = "Substitutee/CV1Redone";
-    const string Api = "https://api.github.com/repos/" + Repo;
+    const string BranchApi = "https://api.github.com/repositories/1517421953/branches/packages";
     const string Asset = "CV1-Redone-Package.zip";
     const int Limit = 128 * 1024 * 1024;
     public static string[] Files() {
@@ -34,8 +34,7 @@ public static class WebSetup {
         for(int hop=0;hop<5;hop++) {
             var uri = new Uri(url);
             if (uri.Scheme!="https" || !uri.IsDefaultPort || uri.UserInfo!="" ||
-                (uri.Host!="api.github.com" && uri.Host!="github.com" &&
-                 uri.Host!="release-assets.githubusercontent.com" && uri.Host!="objects.githubusercontent.com"))
+                (uri.Host!="api.github.com" && uri.Host!="raw.githubusercontent.com"))
                 throw new InvalidDataException("Unexpected GitHub download address.");
             var req=(HttpWebRequest)WebRequest.Create(uri);
             req.UserAgent="CV1Redone-WebSetup/1.0";
@@ -53,27 +52,24 @@ public static class WebSetup {
         throw new InvalidDataException("Too many download redirects.");
     }
     public static Dictionary<string,byte[]> Fetch(Func<string,int,byte[]> get) {
-        var js=new JavaScriptSerializer();
-        Func<string,Dictionary<string,object>> json = url=>js.Deserialize<Dictionary<string,object>>(
-            System.Text.Encoding.UTF8.GetString(get(url,2000000)));
-        if(Convert.ToInt64(json(Api)["id"])!=1517421953L) throw new InvalidDataException("Wrong release repository.");
-        var rel=json(Api+"/releases/latest");
-        if((bool)rel["draft"] || (bool)rel["prerelease"]) throw new InvalidDataException("Expected a stable release.");
-        foreach(var obj in (System.Collections.IEnumerable)rel["assets"]) {
-            var a=(Dictionary<string,object>)obj;
-            if((string)a["name"]!=Asset || (string)a["state"]!="uploaded")continue;
-            string url=(string)a["browser_download_url"];
-            if(!url.StartsWith("https://github.com/"+Repo+"/releases/download/",StringComparison.Ordinal) ||
-               !url.EndsWith("/"+Asset,StringComparison.Ordinal)) throw new InvalidDataException("Invalid release URL.");
-            var bytes=get(url,Limit);
-            using(var sha=SHA256.Create()) {
-                string hash="sha256:"+BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","");
-                if(!a.ContainsKey("digest") || !hash.Equals(a["digest"] as string,StringComparison.OrdinalIgnoreCase) ||
-                   bytes.Length!=Convert.ToInt64(a["size"])) throw new InvalidDataException("Release size or SHA-256 verification failed.");
-            }
-            return Unpack(bytes);
+        // Resolve one snapshot. Never fetch the digest and payload from a moving branch tip.
+        var json = System.Text.Encoding.UTF8.GetString(get(BranchApi,2000000));
+        var branch = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(json);
+        var commit = (Dictionary<string,object>)branch["commit"];
+        var revision = (string)commit["sha"];
+        if ((string)branch["name"]!="packages" || revision.Length!=40 || !revision.All(Uri.IsHexDigit) ||
+            !String.Equals((string)commit["url"], "https://api.github.com/repos/"+Repo+"/commits/"+revision,
+                StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Unexpected package repository or revision.");
+        string url = "https://raw.githubusercontent.com/"+Repo+"/"+revision+"/"+Asset;
+        string digest = System.Text.Encoding.ASCII.GetString(get(url+".sha256",128)).Trim();
+        if(digest.Length!=64 || !digest.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid package checksum file.");
+        var bytes=get(url,Limit);
+        using(var sha=SHA256.Create()) {
+            string hash=BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","");
+            if(!hash.Equals(digest,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The package failed SHA-256 verification.");
         }
-        throw new InvalidDataException("The latest GitHub release is missing "+Asset+".");
+        return Unpack(bytes);
     }
     public static Dictionary<string,byte[]> Unpack(byte[] bytes) {
         var required=Files();
@@ -143,12 +139,14 @@ public static class WebSetup {
     public static ActionResult FetchPackage(Session s) {
         try {
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+            s.Log("CV1 Redone: retrieving the packages branch.");
             var payload=Fetch(Get);
+            s.Log("CV1 Redone: checksum and contents verified, applying files.");
             Apply(s.CustomActionData["root"],s.CustomActionData["suffix"],payload);
             return ActionResult.Success;
         } catch(Exception ex) {
             s.Log("CV1 Redone download failed: "+ex);
-            string msg=ex is WebException ? "Check your internet connection and that a stable GitHub release is available." :
+            string msg=ex is WebException ? "Check your internet connection and the ZIP and checksum on the packages branch of Substitutee/CV1Redone." :
                 ex is InvalidDataException ? ex.Message : "Close CV1 Redone and SteamVR, then check the installation folder.";
             using(var r=new Record(0)) {
                 r.FormatString="CV1 Redone could not install the latest package. "+msg;

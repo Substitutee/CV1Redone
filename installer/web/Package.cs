@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.IO.Compression;
 class Package {
     static void Main(string[] args) {
@@ -11,6 +12,11 @@ class Package {
                 zip.CreateEntryFromFile(Path.Combine(root,name),name,CompressionLevel.Optimal);
         }
         if(File.Exists(dest)) File.Replace(temp,dest,null); else File.Move(temp,dest);
-        Console.WriteLine("GitHub release package: "+dest);
+        using(var sha=SHA256.Create())
+        using(var stream=File.OpenRead(dest))
+            File.WriteAllText(dest+".sha256",BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant()+"\n",System.Text.Encoding.ASCII);
+        Console.WriteLine("Upload both files together at the root of the packages branch:");
+        Console.WriteLine(dest);
+        Console.WriteLine(dest+".sha256");
     }
 }

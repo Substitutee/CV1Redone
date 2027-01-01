@@ -57,10 +57,10 @@ struct Preview {
         }
         std::sort(patches.begin(), patches.end());
         const double middle = patches[patches.size() / 2] / 64.0;
-        const double target = dev.Compressed() ? 30.0 : 7.5;   // midtones in the earlier USB 2 and USB 3 previews
+        const double exposureTarget = dev.Compressed() ? 30.0 : 7.5;   // preserve camera exposure and gain
         const int before = level;
-        if (middle < target * (level ? 0.65 : 0.4) && level < 3) ++level;
-        else if (middle > target * 1.9 && level > 0) --level;
+        if (middle < exposureTarget * (level ? 0.65 : 0.4) && level < 3) ++level;
+        else if (middle > exposureTarget * 1.9 && level > 0) --level;
         if (level != before) {
             dev.PreviewLight(level);
             gain = 1;
@@ -69,9 +69,10 @@ struct Preview {
             return;
         }
         // If the camera is still dark, stretch the shadows without turning the noise floor gray.
+        constexpr double target = 30.0;   // same displayed midtones on USB 2 and USB 3
         const double dark = patches[patches.size() / 10] / 64.0;
         const double floor = level ? std::min(dark * 0.8, std::max(0.0, (target - middle) * 0.3)) : 0;
-        const double wanted = level ? std::clamp(target / std::max(middle - floor, 0.25), 1.0, 12.0) : 1;
+        const double wanted = (level || !dev.Compressed()) ? std::clamp(target / std::max(middle - floor, 0.25), 1.0, 12.0) : 1;
         black += (floor - black) * 0.5;
         gain += (wanted - gain) * 0.5;
     }
@@ -292,6 +293,7 @@ void SensorCam::Session(const std::wstring& path) {
     std::unique_ptr<Checker> tracker;
     Preview preview;
     bool synced = false;
+    Bytes lensData;   // valid for this open sensor only
     ULONGLONG since = 0, retry = 0;   // when tracking went on, when to try the timed pictures again
     auto note = [&](const char* text) { std::lock_guard<std::mutex> l(lock_); track_note_ = text; };
     struct Clear { SensorCam& c; ~Clear() { std::lock_guard<std::mutex> l(c.lock_); c.found_.clear(); c.track_note_.clear(); } } clear{ *this };
@@ -310,9 +312,18 @@ void SensorCam::Session(const std::wstring& path) {
         if (track_ && !tracker) {
             if (preview.level) dev.PreviewLight(0);
             preview = {};
+            // Read the lens before starting the headset radio. USB 2 can briefly
+            // reject this control transfer while the camera is streaming.
+            for (int attempt = 0; lensData.empty(); ++attempt) {
+                try { lensData = dev.LensData(); }
+                catch (const SensorError& e) {
+                    if (!dev.Compressed() || e.where != CV1_ANSWER || e.code != ERROR_GEN_FAILURE || attempt >= 3) throw;
+                    Sleep(50 * (attempt + 1));
+                }
+            }
             tracker = std::make_unique<Checker>();
             since = GetTickCount64();
-            if (tracker->t) tracker->lens(tracker->t, dev.LensData().data());
+            if (tracker->t) tracker->lens(tracker->t, lensData.data());
             else note("sensortrackingcheck.dll is missing");
         } else if (!track_ && tracker) {
             if (synced) { dev.Free(); synced = false; }

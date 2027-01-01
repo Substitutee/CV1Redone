@@ -774,7 +774,7 @@ void RenderHeadset(AppState& app) {
 
     Glass::BeginPanel("SETTINGS");
     Glass::RowToggle(Glass::Icon::None, 0, "3 DOF", &s.three_dof);   // without the sensors
-    Glass::RowToggle(Glass::Icon::None, 0, "Force Proximity Sensor", &s.always_worn);
+    Glass::RowToggle(Glass::Icon::None, 0, "Disable Proximity Sensor", &s.always_worn);
     Glass::RowToggle(Glass::Icon::None, 0, "Auto Digital IPD", &s.auto_ipd);
     if (!s.auto_ipd) {
         PanelSlider("Digital IPD", &s.ipd, kIpdMin, kIpdMax, "%.1f mm");

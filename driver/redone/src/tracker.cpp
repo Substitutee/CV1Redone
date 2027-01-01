@@ -80,11 +80,87 @@ V3 PlaceOf(const Pose& camera, const Lens& lens, const std::vector<Pair>& pairs,
 }  // namespace
 
 struct Tracker::Inside {
+    // Learn the small relative pointing error of each sensor against the
+    // first sensor. Keep the saved room, baseline lengths and HMD fixed.
+    struct Alignment {
+        struct Bearing { double flash = -1; V3 direction{}; } hand[kTrackedTouches];
+        struct Sample { V3 gradient; double error; } data[64];
+        int count = 0;
+        double last = -1, accepted = -1;
+        V3 correction{};
+
+        V3 at(double t) const {
+            if (accepted < 0 || t < accepted) return {};
+            return correction * std::clamp((60 - (t - accepted)) / 30, 0.0, 1.0);
+        }
+
+        void observe(double t, V3 baseline, V3 a, V3 b) {
+            if (t <= last) return;
+            const V3 normal = Cross(a, baseline);
+            if (Len(normal) < 0.25 * Len(baseline) || Len(normal) < 0.05) return;
+            const V3 n = Unit(normal);
+            const double error = -Dot(n, b);
+            if (std::fabs(error) > 0.003) return;
+            if (t - last > 3) count = 0;
+            last = t;
+            data[count++] = { Cross(b, n), error };
+            if (count < 64) return;
+            count = 0;
+            // Fit the first half, test on later flashes. Penalize rotation
+            // around axes that the available directions hardly constrain.
+            std::vector<double> matrix(9), rhs(3);
+            matrix[0] = matrix[4] = matrix[8] = 1.6;
+            double diversity = 0;
+            for (int i = 0; i < 32; ++i) {
+                const auto& row = data[i];
+                diversity = std::max(diversity, Len(row.gradient - data[0].gradient));
+                const double d[] = { row.gradient.x, row.gradient.y, row.gradient.z };
+                for (int j = 0; j < 3; ++j) {
+                    rhs[j] += d[j] * row.error;
+                    for (int k = 0; k < 3; ++k) matrix[3*j+k] += d[j]*d[k];
+                }
+            }
+            if (diversity < 0.08 || !Eliminate(matrix, 3, rhs, 1)) return;
+            const V3 fit{ rhs[0], rhs[1], rhs[2] };
+            if (Len(fit) > 0.003) return;
+            const V3 from = at(t);
+            const V3 trial = from + (fit - from) * 0.5;
+            double initial = 0, prior = 0, next = 0;
+            int wins = 0;
+            for (int i = 32; i < 64; ++i) {
+                const auto& row = data[i];
+                const double old = std::fabs(row.error - Dot(row.gradient, from));
+                const double residual = std::fabs(row.error - Dot(row.gradient, trial));
+                initial += std::fabs(row.error); prior += old; next += residual;
+                if (residual < old) ++wins;
+            }
+            if (wins >= 22 && next < 0.90 * prior && next < 0.90 * initial) {
+                correction = trial;
+                accepted = t;
+            }
+        }
+    };
+
     struct Eye {   // one sensor
+        Alignment alignment;
+        struct RingFit { double flash = -1; V3 at; int misses = 0; } ringFit[kTrackedTouches];
         int leans[kTrackedTouches] = {};              // for each controller: which other ways of leaning were tried
         int looks[kTrackedTouches] = {};              // for each controller: how often this sensor had to search. Its own count, or two sensors take turns and one never gets to look afresh
         std::string serial;
         Pose camera;                    // from it to the room
+        // A stalled stream can resume with an old image. Isolated late
+        // frames are common. Only guard a stream with recurring gaps.
+        double previousFrame = -1, previousGap = -1;
+        bool skippedHands = false;
+        bool UncertainFrame(double now) {
+            const double gap = now - previousFrame;
+            const bool missed = previousFrame >= 0 && gap > 1.5 * kFlash && gap < 0.15;
+            previousFrame = now;
+            const bool skip = missed && !skippedHands && previousGap >= 0 && now - previousGap < 0.5;
+            if (missed) previousGap = now;
+            skippedHands = skip;
+            return skip;
+        }
         double late = kLate;            // how long its pictures take, learned
         bool learned = false;
         std::vector<double> lates;      // to learn it from
@@ -94,7 +170,328 @@ struct Tracker::Inside {
         std::thread thread;
     };
     struct Flash { double t; int step; };
+    enum class Hold { Reset, ReportGap, Unseen, Reacquire };
+    // A camera's estimate of the bearing to the full ring, even when only one side is lit.
+    struct RingRay {
+        double flash = -1;
+        V3 origin, direction;
+    };
+
+    static bool RingCenter(const RingRay& a, const RingRay& b, V3& center) {
+        if (a.flash < 0 || b.flash < 0 || std::fabs(a.flash - b.flash) > 0.001) return false;
+        const V3 base = b.origin - a.origin;
+        const double c = Dot(a.direction, b.direction), det = 1 - c * c;
+        if (det < 0.067) return false;   // within 15 degrees of parallel or opposed
+        const double along = Dot(b.direction, base);
+        const double x = (Dot(a.direction, base) - c * along) / det, y = c * x - along;
+        if (x < 0.1 || y < 0.1) return false;
+        const V3 u = a.origin + a.direction * x, v = b.origin + b.direction * y;
+        if (Len(u - v) > 0.006) return false;
+        center = (u + v) * 0.5;
+        return true;
+    }
+
+    // A stationary controller is another measurement. Keep it outside the optical
+    // predictor so it cannot prevent a new LED match or feed back into itself.
+    struct RestEstimate {
+        V3 center{};
+        double sample = -1, confidence = 0, duration = 0;
+        V3 camera{};
+        double last = -1, other = -1;
+        void observe(double t, V3 origin) {
+            if (last >= 0 && Len(camera - origin) > 0.001)
+                other = std::max(other, std::min(t, last));
+            if (t > last) { last = t; camera = origin; }
+        }
+        // Handheld stillness allows wrist tremor. Estimate only range, leaving
+        // the bearing, rotation and the input to camera matching untouched.
+        double stamp = -1, range = 0, trust = 0, radial = 0, rate = 0, power = 0, held = 0;
+        void handheld(double now, const Tracked& t) {
+            const double dt = now - stamp;
+            stamp = now;
+            const V3 ray = t.at - camera;
+            const double r = Len(ray);
+            if (dt <= 0 || dt > 0.02 || r < 0.1) { range = r; held = trust = radial = rate = power = 0; return; }
+            // Sustained speed in one direction is evidence for a deliberate slow reach.
+            const double v = Dot(t.going, ray) / r;
+            if (held == 0) range = r;
+            const double k = 1 - std::exp(-dt / 0.09);
+            radial += (v - radial) * k;
+            power += (v * v - power) * k;
+            const double coherent = std::clamp((radial * radial / (power + 1e-7) - 0.85) / 0.13, 0.0, 1.0);
+            const double motion = std::max({Len(t.turning) / 0.24, Len(t.going) / 0.065,
+                                            std::fabs(radial) / 0.026, std::fabs(r - range) / 0.008});
+            const double quiet = std::clamp((1.0 - motion) * 1.7, 0.0, 1.0);
+            trust += (quiet - trust) * (1 - std::exp(-dt / (quiet < trust ? 0.025 : 0.10)));
+            const double tau = 0.018 + 0.48 * trust * trust * (1 - 0.75 * coherent);
+            const double speed = std::max(Len(t.going), Len(t.turning)*0.25);
+            const double limit = 0.005 + 0.27 * speed;
+            const double follow = std::max(coherent, 1 - trust * 1.5);
+            range += follow * v * dt;
+            const double correction = std::clamp((r - range) / tau, -limit, limit);
+            range += correction * std::min(dt, tau);
+            rate = follow * v + correction;
+            // Require sustained quiet before engaging. Limit the release rate on brief tremors.
+            if (speed > 0.09) { range = r; held = trust = 0; }
+            else if (trust > 0.42) held = std::min(1.0, held + dt / 0.15);
+            else if (trust < 0.2) held = std::max(0.0, held - dt / 0.12);
+        }
+        void steady(V3& at, V3& velocity, V3 turning) const {
+            if (stamp < 0 || held == 0 || last - other < 0.08) return;
+            const V3 ray = at - camera;
+            const double r = Len(ray);
+            if (r < 0.1) return;
+            const V3 axis = ray * (1 / r);
+            const double fade = held * std::clamp(std::min((0.09 - Len(velocity)) / 0.045,
+                                                          (0.33 - Len(turning)) / 0.065), 0.0, 1.0);
+            at = at + axis * (fade * std::clamp(range - r, -0.004, 0.004));
+            velocity = velocity + axis * ((rate - Dot(velocity, axis)) * std::min(1.0, trust * 4) * fade);
+        }
+        void update(const Fusion& f, bool valid) {
+            if (valid && f.on() && last >= 0 && f.unseen() <= 0.08 && f.now() - other >= 0.12)
+                handheld(f.now(), f.Now());
+            else { stamp = -1; trust = 0; }
+            if (!valid || !f.calm() || f.unseen() > 0.08 || last < 0 || f.now() - other < 0.12) {
+                sample = -1; confidence = 0; return;
+            }
+            const Tracked t = f.Now();
+            const double dt = f.now() - sample;
+            if (sample < 0 || dt > 0.02) { center = t.at; confidence = duration = 0; }
+            sample = f.now();
+            const double motion = std::max({Len(t.going) / 0.025, Len(t.turning) / 0.035,
+                                            Len(t.at - center) / 0.003});
+            if (motion >= 1) { sample = -1; confidence = 0; return; }
+            // Bound the influence of old samples. Sustained displacement releases the estimate.
+            const double step = std::clamp(dt, 0.0, 0.01);
+            duration = std::min(1.0, duration + step);
+            center = center + (t.at - center) * (step / std::max(duration, 0.001));
+            confidence = std::min(std::min(1.0, (1 - motion) * 4), confidence + step / 0.1);
+        }
+        void apply(V3& at, V3& velocity, V3 turning) const {
+            if (confidence <= 0) { steady(at, velocity, turning); return; }
+            if (last - other < 0.08 || Len(turning) >= 0.05) return;
+            const double move = std::max(Len(at - center) / 0.003, Len(velocity) / 0.025);
+            if (move >= 1) return;
+            const double weight = confidence * std::min({1.0, (1 - move) * 4, (0.05 - Len(turning)) / 0.02});
+            at = at + (center - at) * weight;
+            velocity = velocity * (1 - weight);
+        }
+    };
+
+    // A partial ring can look sharp even when its scale disagrees with the filter.
+    // Estimate only the range error at exposure, independently of the displayed pose.
+    struct RangeCheck {
+        // Use a short history from one sensor. Four of six flashes have to agree.
+        double error[6]{}, last = -1, stamp = -1;
+        int count = 0, next = 0;
+        V3 target{}, offset{};
+
+        void clear() { last = -1; count = next = 0; target = {}; }
+
+        // Fit a translation along the line of sight. For each ray, the required
+        // lateral shift is linear in range. Centering removes that shared shift.
+        static bool measure(const Pose& pose, const Lens& lens, const std::vector<Pair>& pairs, double& delta) {
+            if (pairs.size() < 5 || pairs.size() > 64 || pose.t.z < 0.1) return false;
+            const V3 axis = Unit(pose.t);
+            V3 slopes[64], offsets[64];
+            size_t index = 0;
+            V3 sum{}, shifts{};
+            double spread = 0, cross = 0, total = 0, scatter = 0;
+            for (const Pair& p : pairs) {
+                const V3 point = pose(p.light), ray = lens.Ray(p.dot);
+                const double c = Dot(axis, ray);
+                if (c < 0.95) return false;
+                const V3 slope = ray * (1 / c) - axis;
+                const V3 shift = ray * (Dot(axis, point) / c) - point;
+                slopes[index] = slope;
+                offsets[index++] = shift;
+                sum = sum + slope * p.weight;
+                shifts = shifts + shift * p.weight;
+                spread += p.weight * Dot(slope, slope);
+                cross += p.weight * Dot(slope, shift);
+                scatter += p.weight * Dot(shift, shift);
+                total += p.weight;
+            }
+            if (total < 4.5) return false;
+            spread -= Dot(sum, sum) / total;
+            cross -= Dot(sum, shifts) / total;
+            scatter -= Dot(shifts, shifts) / total;
+            const double scale = lens.f / Len(pose.t);
+            // Reject small arcs with over 17 cm of range uncertainty per pixel.
+            if (spread * scale * scale < 36) return false;
+            delta = -cross / spread;
+            if (std::fabs(delta) > 0.15 || (scatter + delta * cross) * scale * scale > total * 0.55 * 0.55)
+                return false;
+
+            // One wrong LED can set the apparent scale of a short arc. Check
+            // how much of the correction survives dropping any one match.
+            double supported = delta;
+            for (size_t i = 0; i < pairs.size(); ++i) {
+                const V3 u = slopes[i] - sum * (1 / total);
+                const V3 v = offsets[i] - shifts * (1 / total);
+                const double w = pairs[i].weight * total / (total - pairs[i].weight);
+                const double left = spread - w * Dot(u, u);
+                if (left <= 1e-9) return false;
+                const double correction = (w * Dot(u, v) - cross) / left;
+                if (correction * delta <= 0) { supported = 0; break; }
+                if (std::fabs(correction) < std::fabs(supported)) supported = correction;
+            }
+            if (std::fabs(supported) < 0.4 * std::fabs(delta)) delta = 0;
+            return true;
+        }
+
+        void observe(double t, const Pose& camera, const Lens& lens, const std::vector<Pair>& pairs, const Fusion& f) {
+            if (t <= last) return;
+            Pose world;
+            double delta;
+            if (!f.Guess(t, world) || !measure(Inverse(camera) * world, lens, pairs, delta)) return;
+            if (t - last > 0.065) clear();
+            last = t;
+            error[next] = delta;
+            next = (next + 1) % 6;
+            if (count < 6) ++count;
+            if (count < 6) return;
+            double sorted[6];
+            std::copy_n(error, 6, sorted);
+            std::sort(sorted, sorted + 6);
+            const V3 ray = world.t - camera.t;
+            // Reserve one percent for model and lens error before intervening.
+            const double band = 0.010 * Len(ray);
+            const double sign = sorted[3] < 0 ? -1.0 : 1.0;
+            const double support = sign * (sign > 0 ? sorted[2] : sorted[3]);
+            const double weight = std::clamp((support - band) / band, 0.0, 1.0);
+            target = Unit(ray) * (sign * weight * std::clamp(support - 0.5 * band, 0.0, 0.04));
+        }
+
+        // The zero-velocity update can repair the same error in a single IMU
+        // step. Retire only the part it already moved along our correction.
+        void settled(V3 step) {
+            clear();
+            const double squared = Dot(offset, offset);
+            if (squared > 0) offset = offset * (1 - std::clamp(Dot(step, offset) / squared, 0.0, 1.0));
+        }
+
+        void advance(double t) {
+            const double dt = t - stamp;
+            stamp = t;
+            if (dt <= 0 || dt > 0.1) { clear(); offset = {}; return; }
+            if (last >= 0 && t - last > 0.085) clear();
+            if (Dot(target, target) == 0 && Dot(offset, offset) == 0) return;
+            const V3 change = target - offset;
+            offset = offset + change * std::min(1 - std::exp(-dt / 0.055), 0.32 * dt / std::max(1e-9, Len(change)));
+            if (Dot(offset, offset) < 1e-12 && Dot(target, target) == 0) offset = {};
+        }
+    };
+
+    // One camera pair per hand. Only adjust the published position, never
+    // the predictor or the next search for LEDs.
+    struct Parallax {
+        V3 primary{}, secondary{}, goal{}, offset{};
+        double last = -1, stamp = -1, recent[8]{}, speeds[8]{};
+        int count = 0, slot = 0;
+
+        // The moving estimate has priority. At low speeds require a tighter
+        // multi-flash consensus before blending in secondary depth.
+        struct Slow {
+            V3 primary{}, secondary{}, goal{};
+            double samples[12]{}, last = -1, accepted = -1;
+            int filled = 0, cursor = 0;
+
+            void observe(double t, V3 a, V3 b, V3 axis, double value, double speed) {
+                if (t <= last || (t - last <= 0.05 && Len(a - primary) < 0.001 && Len(b - secondary) > 0.001)) return;
+                if (speed > 0.45) { *this = {}; return; }
+                if (std::fabs(value) > 0.060) return;
+                if (Len(a - primary) > 0.001 || Len(b - secondary) > 0.001) *this = {};
+                // A short break discards the votes, not an already settled
+                // correction. Its separate deadline still applies.
+                if (t - last > 0.22) filled = cursor = 0;
+                primary = a; secondary = b; last = t;
+                samples[cursor] = value;
+                cursor = (cursor + 1) % 12;
+                if (filled < 12) ++filled;
+                if (filled < 12) return;
+                double sorted[12];
+                std::copy_n(samples, 12, sorted);
+                std::sort(sorted, sorted + 12);
+                const double spread = sorted[9] - sorted[2];
+                if (spread > 0.008) return;
+                const double mid = (sorted[5] + sorted[6]) * 0.5;
+                if (accepted < 0 && std::fabs(mid) < 0.012) return;
+                const double confidence = std::clamp((0.011 - spread) / 0.006, 0.0, 1.0);
+                const V3 measured = axis * std::clamp(mid, -0.040, 0.040);
+                if (accepted < 0) goal = measured * confidence;
+                // Avoid chasing small depth fluctuations during a steady hold.
+                else if (speed > 0.055 || Len(measured - goal) > 0.0025)
+                    goal = goal + (measured - goal) * (confidence * 0.22);
+                accepted = t;
+            }
+        } slow;
+
+        // Let a correction fade at the same rate when the hand is still.
+        bool fromSlow = false;
+
+        void resetMotion() { goal = {}; count = slot = 0; last = -1; }
+        void release() { resetMotion(); slow = {}; }
+
+        void observe(double t, V3 a, V3 b, V3 axis, double correction, double speed) {
+            if (t <= last) return;
+            // With more than two sensors keep a consistent confirming view.
+            if (t - last <= 0.05 && Len(a - primary) < 0.001 && Len(b - secondary) > 0.001) return;
+            if (t - last > 0.05 || Len(a - primary) > 0.001) resetMotion();
+            // Do not start correcting a resting hand from intermittent sightings.
+            if (speed < 0.18 && Dot(goal, goal) == 0) { resetMotion(); return; }
+            primary = a; secondary = b; last = t;
+            // At the first complete window the outgoing slot has no history.
+            const double priorSpeed = count == 7 ? speeds[0] : speeds[slot];
+            speeds[slot] = speed;
+            recent[slot] = correction;
+            slot = (slot + 1) % 8;
+            if (count < 16) ++count;
+            if (count < 8) return;
+            double sorted[8];
+            std::copy_n(recent, 8, sorted);
+            std::sort(sorted, sorted + 8);
+            // Require six of eight flashes to agree, allowing for a moving hand.
+            if (sorted[6] - sorted[1] > 0.014) { resetMotion(); return; }
+            // A tight window can start early. Noisier depth estimates
+            // still need two full windows before engagement.
+            if (count < 16 && Dot(goal, goal) == 0 && sorted[6] - sorted[1] > 0.006) return;
+            const double middle = (sorted[3] + sorted[4]) * 0.5;
+            // Avoid starting a shift just as the hand is braking to a stop.
+            // Require a substantial discrepancy to start, then follow it down.
+            if (Dot(goal, goal) == 0 && (speed < 0.30 || speed < priorSpeed * 0.9 ||
+                                         std::fabs(middle) < 0.020)) return;
+            const double weight = std::clamp((std::fabs(middle) - 0.010) / 0.012, 0.0, 1.0);
+            goal = axis * (weight * std::clamp(middle, -0.050, 0.050));
+        }
+
+        void advance(double t, bool resting = false) {
+            const double dt = t - stamp;
+            stamp = t;
+            if (dt <= 0 || dt > 0.1) { release(); offset = {}; fromSlow = false; return; }
+            if (last >= 0 && t - last > 0.075) resetMotion();
+            if (slow.accepted >= 0 && (t - slow.accepted > (resting ? 0.80 : 0.25) || Dot(goal, goal) > 0)) slow = {};
+            const bool useSlow = slow.accepted >= 0 && Dot(goal, goal) == 0;
+            const V3 target = useSlow ? slow.goal : goal;
+            if (Dot(target, target) == 0 && Dot(offset, offset) == 0) return;
+            const V3 diff = target - offset;
+            if (useSlow) fromSlow = true;
+            else if (!resting || Dot(goal, goal) > 0) fromSlow = false;
+            const double rate = fromSlow ? (resting ? 0.070 : 0.075) : 0.24;
+            offset = offset + diff * std::min(1 - std::exp(-dt / 0.050), rate * dt / std::max(1e-9, Len(diff)));
+            if (Dot(offset, offset) < 1e-12 && Dot(target, target) == 0) offset = {};
+        }
+    };
+
+
+
+
     struct Hand {   // one controller
+        Parallax parallax;
+        RangeCheck depth;
+        RestEstimate rest;
+        RingRay ray, priorRay;
+        int holds[4]{}, poorFit = 0;
         bool here = false;
         TouchBody body;
         Fusion fusion;
@@ -117,6 +514,9 @@ struct Tracker::Inside {
         V3 spot;                        // where it was seen last
         V3 seen_at; double seen_t = -1; // where a search found it last, and at which flash
         double sure = 0;                // when the pictures last put its sense of "up" right
+        std::string trustedCamera;
+        double trustedAt = -1;
+        int conflicts = 0;
         double blur = 0;                // by how many pixels its lights are off, on average over the last pictures
         double turned = 0;              // radians it turned since it was last seen: the more, the less its gyro is to be trusted
         double lost = 0;                // when it was last seen, on the PC's clock
@@ -186,8 +586,13 @@ struct Tracker::Inside {
                 Say("cv1: sensor %s: %d pictures used, %d did not fit, off by %.2f pixels, %.0f ms late\n", e->serial.c_str(), e->used, e->refused, e->used ? e->miss / e->used : 0, e->late * 1e3);
                 e->used = e->refused = 0; e->miss = 0;
             }
-            for (int h = 0; h < kTrackedTouches; ++h) if (Hand& a = hands[h]; a.used + a.refused) {
+            for (int h = 0; h < kTrackedTouches; ++h) if (Hand& a = hands[h]; a.used + a.refused + a.froze + a.poorFit + a.conflicts) {
                 if (logged > 0) Say("cv1: %s controller: %d pictures used, %d did not fit, off by %.2f pixels, found %d times, stood still unseen %d times, %d of them after a hard flick\n", h % 2 ? "right" : "left", a.used, a.refused, a.used ? a.miss / a.used : 0, a.found, a.froze, a.hard);
+                if (logged > 0 && (a.froze || a.poorFit || a.conflicts))
+                    Say("cv1: %s tracking: holds reset=%d reportGap=%d unseen=%d reacquire=%d; poorFit=%d conflict=%d\n",
+                        h % 2 ? "right" : "left", a.holds[0], a.holds[1], a.holds[2], a.holds[3], a.poorFit, a.conflicts);
+                for (int& count : a.holds) count = 0;
+                a.poorFit = a.conflicts = 0;
                 a.used = a.refused = a.found = a.froze = a.hard = 0; a.miss = 0;
             }
             logged = pc;
@@ -235,7 +640,7 @@ struct Tracker::Inside {
         if (h.clocked) {
             const int32_t on = (int32_t)(t - h.micros);
             if (on <= 0 && on > -200000) return;
-            if (on <= 0 || on > 1000000) { Freeze(h); h.stiff = true; h.clocked = false; h.time = 0; h.recent.clear(); h.fusion.Stop(); h.placed = false; h.level = Turning(); h.level.hand = true; h.sure = 0; h.over = h.reeled = -1; }   // it started over
+            if (on <= 0 || on > 1000000) { Freeze(h, Hold::Reset); h.trustedCamera.clear(); h.trustedAt = -1; h.stiff = true; h.clocked = false; h.time = 0; h.recent.clear(); h.fusion.Stop(); h.placed = false; h.level = Turning(); h.level.hand = true; h.sure = 0; h.over = h.reeled = -1; }   // it started over
             else h.time += on * 1e-6;
         }
         h.micros = t;
@@ -259,14 +664,34 @@ struct Tracker::Inside {
         if (!h.recent.empty()) h.turned += Len(turn) * std::min(0.1, at - h.recent.back().t) * (over & 2 ? 10 : 1);
         h.recent.push_back({ at, push, turn, over });
         if (h.recent.size() > 100) h.recent.pop_front();
-        if (h.fusion.on() && at - h.fusion.now() > 0.1) Freeze(h);   // a gap in its messages, where the filter stops
+        if (h.fusion.on() && at - h.fusion.now() > 0.1) Freeze(h, Hold::ReportGap);   // a gap in its messages, where the filter stops
+        const bool correcting = Dot(h.depth.offset, h.depth.offset) > 0 && h.fusion.on();
+        V3 expected;
+        if (correcting) {
+            const Tracked before = h.fusion.Now();
+            expected = before.at + before.going * (at - h.fusion.now());
+        }
         h.fusion.Move(at, push, turn, over);
+        if (correcting && h.fusion.calm()) h.depth.settled(h.fusion.Now().at - expected);
+        if (over || !h.placed || h.frozen) h.depth.clear();
+        h.depth.advance(at);
+        if (over || !h.placed || h.frozen) h.parallax.release();
+        else if (h.fusion.calm()) h.parallax.resetMotion();
+        bool resting = false;
+        if (h.fusion.on() && h.placed && !h.frozen && !over &&
+            (h.parallax.slow.accepted >= 0 || h.parallax.fromSlow)) {
+            const Tracked current = h.fusion.Now();
+            resting = h.fusion.calm() || (Len(current.going) < 0.08 && Len(current.turning) < 0.3);
+        }
+        h.parallax.advance(at, resting);
+        h.rest.update(h.fusion, h.placed && !h.frozen && !over);
         if (!h.fusion.on()) h.placed = false;
         // A picture is some 20 to 45 ms old while all is well.
-        else if (h.shown && !h.frozen && h.fusion.unseen() > (h.reeled > h.fusion.sees() ? kReeled : kUnseen)) { h.hard += h.over > h.fusion.sees() - 0.02; Freeze(h); }
+        else if (h.shown && !h.frozen && h.fusion.unseen() > (h.reeled > h.fusion.sees() ? kReeled : kUnseen)) { h.hard += h.over > h.fusion.sees() - 0.02; Freeze(h, Hold::Unseen); }
     }
 
-    static void Freeze(Hand& h) {
+    static void Freeze(Hand& h, Hold reason) {
+        h.parallax = {}; h.depth = {}; h.rest = {};
         if (!h.shown || h.frozen) return;
         h.held_going = {}; h.back = false;
         if (h.fusion.on()) {
@@ -277,7 +702,7 @@ struct Tracker::Inside {
             h.back = h.placed && h.over > h.fusion.sees() - 0.02;
             if (h.back) h.held_going = (h.spot - t.at) * (1 / kStop);
         }
-        h.frozen = true; ++h.froze;
+        h.frozen = true; ++h.froze; ++h.holds[static_cast<int>(reason)];
     }
 
     // Where a controller that nobody sees is shown: it comes to a stop within moments, not at once.
@@ -335,23 +760,181 @@ struct Tracker::Inside {
     // How badly the lights explain the dots: misses in units of the usual half pixel, and lights that should show but do not.
     static double Doubt(const HandSight& s) { return s.pairs.size() * std::min(9.0, s.miss * s.miss / 0.25) + 4.0 * (s.expected - (int)s.pairs.size()); }
 
-    // Both controllers in the picture this sensor's StcSight looked at last, of the flash at t.
+    // A stray dot can change the apparent ring size and pull depth in a single view.
+    // Trim only when a majority agrees with the IMU prediction at exposure time.
+    static void TrimRing(HandSight& s, const Pose& predicted, const Lens& lens, bool adjacent) {
+        const double limit = adjacent ? 1.1 : 1.5;   // pixels
+        int core = 0, kept = 0;
+        double sum = 0;
+        for (const Pair& pair : s.pairs) {
+            const V3 point = predicted(pair.light);
+            if (point.z <= 0.05) return;
+            const double d = Dist(lens.Project(point), pair.dot);
+            if (d < (adjacent ? limit : 0.75)) ++core;
+            if (d <= limit) { ++kept; sum += d * d; }
+        }
+        const int count = (int)s.pairs.size();
+        if (core * 2 <= count || kept == count || kept < 6 || kept < 0.6 * s.expected) return;
+        for (size_t i = s.pairs.size(); i-- > 0;) {
+            if (Dist(lens.Project(predicted(s.pairs[i].light)), s.pairs[i].dot) <= limit) continue;
+            s.pairs.erase(s.pairs.begin() + i);
+            s.dots.erase(s.dots.begin() + i);
+        }
+        s.miss = std::sqrt(sum / kept);
+    }
+
+    // When two tracked rings claim the same dots, check both predictions before
+    // either hand can reserve them. Leave fresh searches and fast swings alone.
+    void ValidateClaims(Eye& e, Stc* look, const Lens& lens, double t, double now,
+                        const std::vector<char>& busy, std::vector<int>& order) {
+        if (order.size() < 2) return;
+        struct Claim {
+            int index;
+            HandGuess guess;
+            Model lights;
+            HandSight fit;
+            bool checked = false;
+            double error = 0;
+        };
+        std::vector<Claim> claims;
+        const Pose room = Inverse(e.camera);
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            for (int i : order) {
+                const Hand& h = hands[i];
+                if (!h.here || !h.placed || h.frozen || !h.level.ready() || !h.fusion.on() ||
+                    h.good < kSure || h.fusion.unseen() > 0.08 || h.over >= h.fusion.sees()) continue;
+                const Tracked pose = h.fusion.Now();
+                if (Len(pose.going) > 1.5 || Len(pose.turning) > 4) continue;
+                const auto guess = GuessOf(h, room, t, now);
+                if (guess.unseen <= 0.08 && guess.lights.t.z >= 0.1)
+                    claims.push_back({i, guess, h.body.lights, {}});
+            }
+        }
+        // Score the original IMU prediction at the flash, before the optical fit
+        // can move a candidate onto the other ring. Limit any one dot's influence.
+        auto match = [&](Claim& c) {
+            if (c.checked) return !c.fit.pairs.empty();
+            c.checked = true;
+            if (!StcHandNear(look, c.lights, c.guess, busy, c.fit) || c.fit.pairs.empty()) return false;
+            for (const Pair& p : c.fit.pairs) {
+                const V3 at = c.guess.lights(p.light);
+                c.error += at.z > 0.05 ? std::min(10.0, Dist(lens.Project(at), p.dot)) : 10.0;
+            }
+            c.error /= c.fit.pairs.size();
+            return true;
+        };
+        constexpr double maxPredictionError = 1.2; // pixels
+        for (size_t j = 1; j < claims.size(); ++j) for (size_t i = 0; i < j; ++i) {
+            Claim& a = claims[i];
+            Claim& b = claims[j];
+            if (Len(a.guess.lights.t - b.guess.lights.t) > 0.21 || !match(b)) continue;
+            // A broad search must not take the dots of a ring that still fits its
+            // predicted pose. Give that ring its normal validation pass first.
+            if (!match(a)) {
+                if (a.guess.unseen > 0.03 && b.fit.pairs.size() >= 6 &&
+                    b.error < 0.8 && b.fit.miss < 0.8) {
+                    auto first = std::find(order.begin(), order.end(), a.index);
+                    auto second = std::find(order.begin(), order.end(), b.index);
+                    if (first < second) std::iter_swap(first, second);
+                }
+                continue;
+            }
+            int shared = 0;
+            for (int d : a.fit.dots)
+                if (std::find(b.fit.dots.begin(), b.fit.dots.end(), d) != b.fit.dots.end()) ++shared;
+            if (shared < 2 || b.fit.pairs.size() < 4 || b.error > maxPredictionError || b.fit.miss > 1.4) continue;
+
+            // Only change priority when one order leaves both rings supported
+            // and the other leaves fewer than four matches for the second hand.
+            auto supported = [&](const Claim& first, const Claim& second) {
+                auto used = busy;
+                for (int d : first.fit.dots) used[d] = 1;
+                HandSight fit;
+                return StcHandNear(look, second.lights, second.guess, used, fit) && fit.pairs.size() >= 4;
+            };
+            if (!supported(b, a) || supported(a, b)) continue;
+            auto first = std::find(order.begin(), order.end(), a.index);
+            auto second = std::find(order.begin(), order.end(), b.index);
+            if (first < second) std::iter_swap(first, second);
+        }
+    }
+
+    // Two views can both follow the motion yet have slightly different pixel errors.
+    // Preserve that track only while the motion filter and independent views support it.
+    bool Supported(const Hand& h, int which) const {
+        const double last = h.fusion.sees();
+        if (h.blur >= 1.0 || h.over >= last) return false;
+        const Tracked motion = h.fusion.Now();
+        if (Len(motion.going) >= 2.0 || Len(motion.turning) >= 6.0) return false;
+        int views = 0;
+        bool fresh = false;
+        for (const auto& eye : eyes) {
+            const auto& fit = eye->ringFit[which];
+            const double t = fit.flash;
+            if (fit.misses >= kSure || t <= h.seen_t || t <= h.over || last - t >= 0.75) continue;
+            // An older view can only support the same small area during a camera gap.
+            if (last - t < kSure * kFlash) fresh = true;
+            else if (Len(fit.at - motion.at) > 0.08) continue;
+            ++views;
+        }
+        return fresh && views >= 2;
+    }
+
+    // Permit a slightly blurrier moving ring through a camera handoff while
+    // the LEDs still agree with the IMU. Never use this for acquisition.
+    static bool Handoff(const Hand& h, const HandSight& s, double t) {
+        if (!h.placed || h.frozen || h.good < 4 * kSure || h.over >= t || h.blur >= 1.0 ||
+            h.rest.other < 0 || t - h.rest.other >= 1.5 || s.pairs.size() < 5 ||
+            s.miss >= 1.4 || h.fusion.miss() >= 1.75) return false;
+        const Tracked motion = h.fusion.Now();
+        const double speed = Len(motion.going);
+        return speed >= 0.2 && speed < 1.25 && Len(motion.turning) < 3.0;
+    }
+
+    // Use the same point in the ring at the same flash in both cameras.
+    // The filter already holds the orientation, so only center the bearing.
+    void Align(Eye& e, int which, double t, const Lens& lens, const Pose& pose, const std::vector<Pair>& pairs) {
+        if (eyes.size() < 2) return;
+        V3 diff{};
+        for (const Pair& p : pairs) {
+            const V3 point = pose(p.light), ray = lens.Ray(p.dot);
+            diff = diff + (ray * Dot(ray, point) - point);
+        }
+        const V3 direction = e.camera.Turn(Unit(pose.t + diff * (1.0 / pairs.size())));
+        e.alignment.hand[which] = { t, direction };
+        Eye& ref = *eyes.front();
+        const auto& base = ref.alignment.hand[which];
+        if (std::fabs(base.flash - t) > 0.001) return;
+        for (const auto& eye : eyes) if (eye.get() != &ref && (&ref == &e || eye.get() == &e)) {
+            const auto& same = eye->alignment.hand[which];
+            if (std::fabs(same.flash - t) < 0.001)
+                eye->alignment.observe(t, eye->camera.t - ref.camera.t, base.direction, same.direction);
+        }
+    }
+
+    // Both controllers in the picture this sensor just processed.
     void Hands(Eye& e, Stc* look, const Lens& lens, double t, double now) {
         std::vector<char> busy;
         std::vector<int> order;
         {
             std::lock_guard<std::mutex> l(lock);
-            for (int i = 0; i < kTrackedTouches; ++i) if (hands[i].here) order.push_back(i);
+            for (int i = 0; i < kTrackedTouches; ++i) if (hands[i].here) {
+                // Count pictures that fail to confirm the ring, not missing USB frames.
+                if (e.ringFit[i].misses < kSure) ++e.ringFit[i].misses;
+                order.push_back(i);
+            }
             if (order.empty()) return;
             std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return hands[a].lost > hands[b].lost; });
         }
         busy = StcFree(look);
+        ValidateClaims(e, look, lens, t, now, busy, order);
         bool in_it[kTrackedTouches] = { false, false };   // which of them were found in this picture
         for (const int which : order) {
             Hand& h = hands[which];
             HandGuess g, g2;
             Model lights_of, other_of;
-            bool reeling = false;
+            bool reeling = false, adjacentRing = false, confirm = false;
             const Pose room = Inverse(e.camera);
             {
                 std::lock_guard<std::mutex> l(lock);
@@ -360,13 +943,37 @@ struct Tracker::Inside {
                 g = GuessOf(h, room, t, now, e.looks[which] % 4 == 3);   // what it was taken for before may have been wrong
                 if (h.fusion.on() && h.placed && h.fusion.unseen() < 0.1) g = GuessOf(h, room, t, now);
                 reeling = h.reeled >= 0 && now - h.lost < kLeanFor;
+                // Near another ring, a sensor may see only a few lights during
+                // handoff. Check proximity only to choose the validation rule.
+                if (!reeling && h.placed && !h.frozen && h.good >= 4 * kSure && g.unseen < 0.08 &&
+                    h.rest.other >= 0 && t - h.rest.other < 1.5) {
+                    for (int i : order) if (i != which) {
+                        const Hand& other = hands[i];
+                        if (other.placed && !other.frozen && other.good >= kSure &&
+                            std::fabs(t - other.rest.last) < 0.08 && Len(h.spot - other.spot) < 0.21) {
+                            adjacentRing = true;
+                            break;
+                        }
+                    }
+                    // The other camera must have missed several flashes. Prefer
+                    // normal two-view evidence whenever it is available. Allow
+                    // one missed flash only for a measured gap in this camera.
+                    const double fresh = (e.previousGap == now ? 2.5 : 1.5) * kFlash;
+                    if (adjacentRing && t - h.rest.other >= 3 * kFlash && t - h.rest.other < 0.5 &&
+                        t > h.trustedAt && h.trustedCamera == e.serial &&
+                        t - h.trustedAt < fresh && h.over < h.trustedAt) {
+                        const Tracked motion = h.fusion.Now();
+                        const double speed = Len(motion.going);
+                        confirm = speed >= 0.30 && speed < 1.0 && Len(motion.turning) < 3.0;
+                    }
+                }
                 for (int i : order) if ((i % 2) != (which % 2) && !in_it[i]) {
                     const Hand& o = hands[i];
                     if (o.here && o.level.ready()) { other_of = o.body.lights; g2 = GuessOf(o, room, t, now); break; }
                 }
             }
             HandSight s;
-            const bool near_by = g.unseen < 1 && g.lights.t.z > 0.1 && StcHandNear(look, lights_of, g, busy, s);
+            const bool near_by = g.unseen < 1 && g.lights.t.z > 0.1 && StcHandNear(look, lights_of, g, busy, s, confirm);
             if (!near_by) ++e.looks[which];
             bool searched = !near_by && g.unseen > 0.03 && StcHandSearch(look, lights_of, g, busy, kSearch, s);
             if (!near_by && !searched && reeling) for (int k = 0; k < kLeansAtOnce && !searched; ++k) {
@@ -385,9 +992,102 @@ struct Tracker::Inside {
             if (!near_by && !searched) continue;
             std::unique_lock<std::mutex> l(lock);
             if (!h.here || !h.level.ready()) continue;
+            // When a slow-moving ring still fits one camera, do not let a contradictory
+            // observation from the other camera pull the hand away and restart tracking.
+            if (!h.trustedCamera.empty() && h.trustedCamera != e.serial && std::fabs(t - h.trustedAt) < 0.025 &&
+                h.good >= kSure && h.placed && !h.frozen && h.fusion.on() &&
+                h.over < h.trustedAt && Len(h.fusion.Now().going) < 0.5) {
+                Pose expected;
+                if (h.fusion.Guess(t, expected)) {
+                    const Pose predicted = room * expected;
+                    int outside = 0;
+                    for (const Pair& pair : s.pairs) {
+                        const V3 point = predicted(pair.light);
+                        if (point.z <= 0.05 || Dist(lens.Project(point), pair.dot) > 1.5) ++outside;
+                    }
+                    if (outside * 2 > (int)s.pairs.size()) { ++h.conflicts; continue; }
+                }
+            }
+            const bool recent = h.trustedCamera == e.serial && h.placed && h.good >= kSure && !h.frozen && !reeling &&
+                h.fusion.on() && h.fusion.unseen() < 0.08 && h.over < h.fusion.sees();
+            if (recent && near_by && s.pairs.size() >= 7 && s.miss > 0.5 && Len(h.fusion.Now().going) < 0.3) {
+                // If the fit is deteriorating near another tracked ring, leave doubtful dots
+                // available to the other hand instead of using them to estimate depth.
+                bool adjacent = false;
+                if (h.blur > 0.7 && s.miss > 0.85) for (int i : order) if (i != which) {
+                    const Hand& other = hands[i];
+                    Pose at;
+                    if (!other.here || !other.placed || other.frozen || other.good < kSure ||
+                        !other.fusion.on() || other.fusion.unseen() >= 0.08 || !other.fusion.Guess(t, at)) continue;
+                    if (Len(room(at.t) - g.lights.t) < 0.16) { adjacent = true; break; }
+                }
+                TrimRing(s, g.lights, lens, adjacent);
+            }
+            RingRay ray;
+            if (near_by && h.placed && !h.frozen && !reeling && h.good >= kSure && h.fusion.on() &&
+                h.fusion.unseen() < 0.08 && h.over < h.fusion.sees() && !lights_of.empty() &&
+                s.pairs.size() >= 6 && s.miss < 0.8 && Len(h.fusion.Now().going) < 1.0 &&
+                Len(h.fusion.Now().turning) < 3.0) {
+                // Project the same physical point in each view, not the centroid of the visible dots.
+                V3 middle{};
+                for (const Light& light : lights_of) middle = middle + light.pos;
+                middle = middle * (1.0 / lights_of.size());
+                const V3 estimate = s.pose(middle);
+                if (estimate.z > 0.1) ray = { t, e.camera.t, e.camera.Turn(Unit(estimate)) };
+                V3 center;
+                // A third sensor can see this flash from a better angle than the second.
+                // Use one valid pair only, preserving the two-camera path.
+                bool paired = RingCenter(h.ray, ray, center);
+                V3 alternate;
+                if (RingCenter(h.priorRay, ray, alternate) &&
+                    (!paired || std::fabs(Dot(h.priorRay.direction, ray.direction)) <
+                                std::fabs(Dot(h.ray.direction, ray.direction))) &&
+                    Len(room(alternate) - g.lights(middle)) < 0.025) {
+                    center = alternate;
+                    paired = true;
+                }
+                if (paired) {
+                    const V3 local = room(center);
+                    // Keep the IMU orientation. Do not feed the same observations to fusion twice.
+                    if (Len(local - g.lights(middle)) < 0.025) {
+                        for (Pair& pair : s.pairs) {
+                            const V3 point = local + g.lights.Turn(pair.light - middle);
+                            const double off = Dist(lens.Project(point), pair.dot);
+                            if (off > 1.2) pair.weight *= 1.2 / off;
+                        }
+                    }
+                }
+            }
             if (h.fusion.on() && h.placed && h.fusion.See(t, e.camera, lens, s.pairs)) {
+                h.rest.observe(t, e.camera.t);
+                h.priorRay = h.ray;
+                h.ray = ray;
                 ++h.used; ++h.good; if (h.good >= kThaw) Thaw(h); h.miss += h.fusion.miss();
-                h.lost = now; h.turned = 0; h.spot = h.fusion.Now().at;
+                if (h.good >= kSure && h.fusion.miss() < 1.0 && t >= h.trustedAt) {
+                    h.trustedCamera = e.serial; h.trustedAt = t;
+                }
+                const Tracked motion = h.fusion.Now();
+                h.lost = now; h.turned = 0; h.spot = motion.at;
+                if (near_by && !reeling && h.good >= kSure && !h.frozen && s.pairs.size() >= 6 &&
+                    s.miss < 0.8 && h.fusion.miss() < 1.25 && Len(motion.going) < 1.25 && Len(motion.turning) < 3.0) {
+                    Pose accepted;
+                    if (h.fusion.Guess(t, accepted)) Align(e, which, t, lens, room * accepted, s.pairs);
+                }
+                if (h.rest.last - h.rest.other < 0.06 || reeling || h.over >= t ||
+                    Len(motion.going) > 1.6 || Len(motion.turning) > 5) h.parallax.release();
+                else if (Len(motion.going) > 0.45 || Len(motion.turning) > 2.0) h.parallax.slow = {};
+                // Only check a fresh single-camera lock. A second view or an
+                // established track is a better reference than apparent size.
+                if (h.rest.other >= 0 || t - h.seen_t > 1.5 || reeling || h.over >= t ||
+                    Len(motion.going) > 1.8 || Len(motion.turning) > 14 ||
+                    Len(motion.at - h.fusion.Raw().at) > 0.020 || h.fusion.calm()) h.depth.clear();
+                else if (near_by && !h.frozen && h.good >= kSure && t >= h.rest.last && s.miss < 0.75)
+                    h.depth.observe(t, e.camera, lens, s.pairs, h.fusion);
+                // Allow a little motion blur only when most of a moving ring fits.
+                const bool movingRing = s.pairs.size() >= 8 && Len(motion.going) >= 0.5;
+                if (near_by && s.pairs.size() >= 6 && s.miss < (movingRing ? 1.2 : 1.0) &&
+                    h.fusion.miss() < 1.5)
+                    e.ringFit[which] = { t, h.spot, 0 };
                 if (h.good >= kSure && t > h.reeled) h.reeled = -1;
                 if (h.good >= kSure) { h.level.Be(h.fusion.Now().q, h.fusion.drift()); h.sure = now; }
             } else {
@@ -403,15 +1103,93 @@ struct Tracker::Inside {
                     }
                 }
                 if (!searched) continue;
+                // A broad search can find the other ring. If fusion rejected it,
+                // let the camera that just tracked this hand confirm one more flash.
+                if (adjacentRing && h.placed && !h.frozen && !reeling && h.good >= 4 * kSure &&
+                    h.trustedCamera != e.serial && h.trustedAt > h.over && h.blur < 0.75 &&
+                    std::fabs(t - h.trustedAt) < 0.025 && h.fusion.refused() <= 1 &&
+                    h.fusion.unseen() < 0.060) {
+                    const Tracked motion = h.fusion.Now();
+                    if (Len(motion.going) < 1.5 && Len(motion.turning) < 5) continue;
+                }
+                // A fresh search can match the wrong depth after a single missed frame.
+                // Let the IMU bridge a brief disagreement, then allow normal recovery.
+                if (recent && h.placed) {
+                    Pose expected;
+                    if (h.fusion.Guess(t, expected) && Len((room * expected).t - s.pose.t) > 0.12) continue;
+                }
+                // After repeated gaps a camera can return a ring assembled from different
+                // flashes. If its broad search failed the motion filter, keep the established
+                // track briefly. Only accepted observations refresh this deadline.
+                if (!near_by && e.previousGap >= 0 && now - e.previousGap < 0.5 &&
+                    h.placed && !h.frozen && !reeling && h.good >= kThaw && h.fusion.on() &&
+                    h.over < h.fusion.sees() && h.fusion.refused() <= 1 && h.fusion.unseen() < 0.16) {
+                    const Tracked motion = h.fusion.Now();
+                    if (Len(motion.going) < 2.0 && Len(motion.turning) < 6.0) continue;
+                }
                 Begin(h, e, lens, t, s, now);
                 h.lost = now; h.turned = 0;
             }
             for (int d : s.dots) busy[d] = 1;
             // The right lights fit within half a pixel. Always worse: then it is something else, the other controller perhaps.
             h.blur = h.good < 2 ? s.miss : h.blur + (s.miss - h.blur) * 0.06;
-            if (h.good > 15 && h.blur > 0.85) { h.placed = false; h.good = 0; }
+            if (h.good > 15 && h.blur > 0.85 && (!near_by || reeling ||
+                !(Supported(h, which) || (adjacentRing && Handoff(h, s, t))))) {
+                ++h.poorFit; h.placed = false; h.good = 0;
+            }
             in_it[which] = h.good >= kSure;
             if (h.good >= kSure) StcHandIs(look, s.dots);
+        }
+        // Recheck depth throughout play, including after the first sensor
+        // changes. Search only after both controllers have reserved their dots.
+        // With two unresolved hands the same free dots could support either.
+        if (std::count_if(order.begin(), order.end(), [&](int i) { return !in_it[i]; }) != 1) return;
+        for (int which : order) if (!in_it[which]) {
+            std::unique_lock<std::mutex> guard(lock);
+            Hand& h = hands[which];
+            if (!h.here || !h.placed || h.frozen || !h.fusion.on() || h.good < kSure ||
+                h.over >= h.fusion.sees() || h.fusion.unseen() > 0.070 ||
+                h.rest.last < 0 || std::fabs(t - h.rest.last) > 0.025 ||
+                h.rest.last - h.rest.other < 0.12 || Len(h.rest.camera - e.camera.t) < 0.1 ||
+                t - h.seen_t < 1.5 ||
+                Len(h.depth.offset) > 0.001) continue;
+            const Tracked motion = h.fusion.Now();
+            if (Len(motion.going) > 1.25 || Len(motion.turning) > 3.0) continue;
+            Pose world;
+            if (!h.fusion.Guess(t, world)) continue;
+            const Pose room = Inverse(e.camera);
+            const V3 source = h.rest.camera, axis = Unit(world.t - source);
+            const bool slow = Len(motion.going) <= 0.45 && Len(motion.turning) <= 2.0;
+            if (!slow && (h.rest.last - h.rest.other < 1.5 || h.rest.trust > 0.25 || h.fusion.calm())) continue;
+            if (slow) {
+                // Apply a first-order pointing correction only to this depth
+                // search. Never feed the result back into the alignment fit.
+                for (const auto& eye : eyes) if (Len(eye->camera.t - source) < 0.001) {
+                    world.t = world.t + Cross(eye->alignment.at(t), world.t - source);
+                    break;
+                }
+                world.t = world.t - Cross(e.alignment.at(t), world.t - e.camera.t);
+            }
+            const Model ringLights = h.body.lights;
+            const double start = h.seen_t;
+            guard.unlock();
+            double delta = 0;
+            std::optional<double> strong;
+            const bool valid = StcHandRange(look, ringLights, room * world, room.Turn(axis), busy, delta, slow ? &strong : nullptr);
+            if (!valid && !strong) continue;
+            guard.lock();
+            if (h.here && h.placed && !h.frozen && h.seen_t == start && h.fusion.on() &&
+                h.rest.last - h.rest.other >= 0.12 && h.over < h.fusion.sees() &&
+                Len(h.rest.camera - source) < 0.001 && std::fabs(t - h.rest.last) <= 0.025)
+            {
+                // A controller already at rest must not start sliding to a
+                // new depth. It can continue to confirm an existing estimate.
+                const bool still = h.fusion.calm() || (Len(motion.going) < 0.04 && Len(motion.turning) < 0.05);
+                if (strong && (!still || h.parallax.slow.accepted >= 0))
+                    h.parallax.slow.observe(t, source, e.camera.t, axis, *strong, Len(motion.going));
+                if (valid && h.rest.trust <= 0.25 && !h.fusion.calm() && h.rest.last - h.rest.other >= 1.5)
+                    h.parallax.observe(t, source, e.camera.t, axis, delta, Len(motion.going));
+            }
         }
     }
 
@@ -436,7 +1214,9 @@ struct Tracker::Inside {
         if (h.seen_t > 0 && since > 0.01 && since < 0.12) going = (here - h.seen_at) * (1 / since);
         if (Len(going) > 8) going = {};
         h.seen_at = here; h.seen_t = t;
-        Freeze(h);   // until more pictures say so
+        Freeze(h, Hold::Reacquire);   // until more pictures say so
+        h.trustedCamera.clear(); h.trustedAt = -1;
+        h.parallax = {}; h.depth = {}; h.rest = {}; h.ray = {}; h.priorRay = {};
         h.fusion.Begin(t, at, level_q, h.level.drift(), going);
         for (const Hand::Sample& m : h.recent) h.fusion.Move(m.t, m.push, m.turn, m.over);
         h.placed = h.fusion.on();
@@ -467,6 +1247,7 @@ struct Tracker::Inside {
 
     template <class Done> void Picture(Eye& e, Stc* look, const Lens& lens, const unsigned char* gray, double now, Done done) {
         Pose near_by;
+        const bool uncertain = e.UncertainFrame(now);
         const bool expected = Expect(e, now, near_by);
         Sight s;
         const bool found = StcSight(look, gray, s, expected ? &near_by : nullptr);
@@ -474,7 +1255,7 @@ struct Tracker::Inside {
         double t = 0;
         { std::lock_guard<std::mutex> l(lock); if (!(session & 1) || !FlashOf(e, s.step, now - offset, t)) return; }
         if (found && s.pairs.size() >= (s.step < 0 ? 6u : 4u) && s.miss < 1.5) See(e, lens, s, t);
-        Hands(e, look, lens, t, now);
+        if (!uncertain) Hands(e, look, lens, t, now);
     }
 
     // Pictures of one sensor, for as long as it runs. If it is unplugged, busy or drops out, again and again.
@@ -640,6 +1421,8 @@ Tracker::Where Tracker::hand(int hand) const {
     }
     const Tracked t = h.fusion.Soon(kHalfWay);
     w.at = t.at; w.going = t.going; w.turning = t.turning; w.q = t.q;
+    h.rest.apply(w.at, w.going, w.turning);
+    w.at = w.at + h.depth.offset + h.parallax.offset;
     w.unseen = h.fusion.unseen();
     return w;
 }
