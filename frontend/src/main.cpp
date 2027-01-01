@@ -1,5 +1,6 @@
 // main.cpp - window, D3D11 device and frame loop.
 #include "common.h"
+#include "updates.h"
 #include "glass_config.h"
 #include "ui.h"
 #include "../../driver/redone/src/sensor.h"
@@ -363,6 +364,7 @@ int RunGui(HINSTANCE instance) {
     RegisterClassExW(&wc);
 
     AppState app;
+    Updates::Start();
     glass::LoadConfig(app.glass);
     const int width = app.glass.window_width > 0 ? app.glass.window_width : 1000;
     const int height = app.glass.window_height > 0 ? app.glass.window_height : 760;

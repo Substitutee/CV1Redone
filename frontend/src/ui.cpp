@@ -1,6 +1,7 @@
 // ui.cpp - the interface: sidebar, top bar and the Customize page.
 #include "ui.h"
 #include "common.h"
+#include "updates.h"
 #include "../../driver/redone/src/battery.h"
 #include "glass/glass.h"
 
@@ -721,7 +722,12 @@ bool ActionPanel(const char* title, Glass::Icon icon, const char* name, const ch
     return pressed;
 }
 
+static bool showUpdate = false;
+
 void RenderDriver(AppState& app) {
+    if (Updates::available.load() && ActionPanel("APP UPDATE", Glass::Icon::Microchip,
+            "CV1 Redone", "A newer build is available.", "View update", true, true))
+        showUpdate = true;
     const Cv1Headset& h = app.headset;
     Glass::BeginPanel("STEAMVR DRIVER");
     if (!app.driver_loaded || !h.steamvr)
@@ -903,26 +909,56 @@ constexpr int kTabCount = (int)(sizeof(kTabs) / sizeof(kTabs[0]));
 
 // Said once each time the app is started: Meta's app is in the way, or the sensors have no driver, as after uninstalling it.
 void StartPopups(AppState& app) {
-    enum Asked { kNothing, kMeta, kDriver };
+    enum Asked { kNothing, kMeta, kDriver, kUpdate, kNotice };
+    static bool announced = false, web = false;
     static Asked asking = kNothing;
     static bool said_meta = false, said_driver = false;
     static double missing = -1;
     const Cv1Headset& h = app.headset;
     const double now = ImGui::GetTime();
-    if (!app.driver_loaded) return;
+    const int update = Updates::available.load();
     // Meta's uninstaller takes a while; until it is done the driver could go again.
     if (h.meta_app || h.usb_driver || h.usb_busy || h.usb_restart) missing = -1;
     else if (missing < 0) missing = now;
-    if (asking == kNothing && h.meta_app && !said_meta) {
+    if (asking == kNothing && app.driver_loaded && h.meta_app && !said_meta) {
         said_meta = true;
         asking = kMeta;
         Glass::AlertOpen("Meta's app is installed", "This works better without it: both want the headset. Only games from Meta's own store need it.", "Uninstall", "Not now");
-    } else if (asking == kNothing && !said_driver && !app.steamvr_connected && missing >= 0 && now - missing > (said_meta ? 10 : 0)) {
+    } else if (asking == kNothing && app.driver_loaded && !said_driver && !app.steamvr_connected && missing >= 0 && now - missing > (said_meta ? 10 : 0)) {
         said_driver = true;
         asking = kDriver;
         Glass::AlertOpen("The sensors have no driver", "Uninstalling Meta's app removes it too. Put it back? Windows asks first.", "Install", "Not now");
     }
+    if (asking == kNothing && update && (!announced || showUpdate) && !Glass::AlertShown() && !app.show_room) {
+        announced = true;
+        showUpdate = false;
+        asking = kUpdate;
+        web = Updates::WebInstall();
+        char message[192];
+        std::snprintf(message, sizeof(message), "Build %d is available. You have %d.\n%s\nEsc to dismiss.", update, CV1_BUILD,
+            web ? "Installing closes CV1 Redone. Exit SteamVR first." : "Use the web installer to enable in-app updates.");
+        Glass::AlertOpen("Out of date", message, web ? "Install update" : "GitHub", web ? "GitHub" : "Later");
+    }
     const int answer = Glass::DrawAlert();
+    if (asking == kUpdate && answer >= 0) {
+        asking = kNothing;
+        const char* error = nullptr;
+        if (answer == (web ? 1 : 0)) {
+            if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"https://github.com/Substitutee/CV1Redone",
+                                      nullptr, nullptr, SW_SHOWNORMAL) <= 32)
+                error = "Could not open GitHub. Try again from the Driver tab.";
+        } else if (web) {
+            if (app.steamvr_connected) error = "Exit SteamVR, then choose View update in the Driver tab.";
+            else if (app.headset.usb_busy || app.show_room) error = "Wait for setup to finish, then retry from the Driver tab.";
+            else if (Updates::Install()) PostQuitMessage(0);
+            else error = "Update cancelled or unavailable. Retry from the Driver tab or run Repair in the web installer.";
+        }
+        if (error) {
+            Glass::AlertOpen("Update pending", error, "OK", nullptr);
+            asking = kNotice;
+        }
+        return;
+    }
     if (answer == 0 && asking == kMeta) Driver::UninstallMeta();
     if (answer == 0 && asking == kDriver) Driver::UsbDriver(true);
     if (answer >= 0 || ImGui::IsKeyPressed(ImGuiKey_Escape)) asking = kNothing;
