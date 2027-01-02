@@ -820,6 +820,13 @@ Lens StcLensOf(const Stc* t) { return t->lens; }
 
 // ---- Controllers, for tracker.cpp ----
 // What is left of the last picture's dots without the headset's.
+std::vector<P2> StcCenters(const Stc* t) {
+    std::vector<P2> dots;
+    dots.reserve(t->dots.size());
+    for (const auto& dot : t->dots) dots.push_back(dot.center());
+    return dots;
+}
+
 std::vector<char> StcFree(Stc* t) {
     std::vector<char> taken(t->dots.size());
     for (int k = 0; k < 2; ++k) {

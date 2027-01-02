@@ -8,6 +8,7 @@
 #include "imu.h"
 #include "pose.h"
 #include <deque>
+#include <memory>
 
 // The headset as the motion sensor has it: x right, y up, z back, from the middle between the eyes. The lights are
 // written down with x and z the other way round, from the same point.
@@ -40,6 +41,8 @@ public:
     V3 drift() const { return past_.empty() ? V3{} : past_.back().s.gyro; }
     V3 push_error() const { return past_.empty() ? V3{} : past_.back().s.push; }
     void tilt(double& x, double& z) const { x = z = 0; if (on_) { x = past_.back().s.tilt[0]; z = past_.back().s.tilt[1]; } }
+    unsigned jointCount() const { return jointCount_; }
+    void clearPair() { canPair_ = false; }
     void Stop() {
         if (on_) {
             const Step& s = past_.back();
@@ -108,32 +111,54 @@ public:
     }
 
     // One picture of one sensor: which light was where. camera: from that sensor to the room. False if it does not fit.
-    bool See(double t, const Pose& camera, const Lens& lens, const std::vector<Pair>& pairs) {
+    bool See(double t, const Pose& camera, const Lens& lens, const std::vector<Pair>& pairs, bool joint = false, const std::vector<Pair>* refit = nullptr) {
         if (!on_ || pairs.size() < 3 || t < past_.front().t || t > past_.back().t + 0.002) return false;
         size_t i = past_.size() - 1;
         while (i > 0 && past_[i].t > t) --i;
         if (i + 1 < past_.size() && past_[i + 1].t - t < t - past_[i].t) ++i;
         const Tracked was = Raw();
         Step fixed = past_[i];
-        if (!Correct(fixed, t - fixed.t, camera, lens, pairs)) {
+        // Never wait for a second view. Replace the latest single update only
+        // when both cameras observed the very same controller flash.
+        const bool eligible = joint && !what_.headset && pairs.size() >= 4;
+        bool merged = false;
+        if (refit && eligible && canPair_ && !pictures_.empty()) {
+            Picture first = pictures_.back();
+            first.pairs = *refit;
+            if (first.step == fixed.t && first.t == t && Len(first.camera.t - camera.t) > 0.01) {
+                fixed = prior_;
+                merged = Correct(fixed, t - fixed.t, camera, lens, pairs, &first);
+                if (!merged) fixed = past_[i];
+            }
+        }
+        if (refit && !merged) return false;
+        if (!merged && !Correct(fixed, t - fixed.t, camera, lens, pairs)) {
             // Right after a jolt the speed is what is wrong: a real knock, not just a tap. Let the pictures tell it.
             if (++refused_ % 3 == 0 && t - jolted_ < 0.6)
                 for (size_t k = i; k < past_.size(); ++k) for (int a = 3; a < 6; ++a) past_[k].P[a][a] += 0.3 * 0.3;
             return false;
         }
         refused_ = 0;
+        canPair_ = eligible && !merged && (pictures_.empty() || pictures_.back().step < fixed.t);
+        if (canPair_) prior_ = past_[i];
         past_[i] = fixed;
         // Pictures of the sensors come out of order. What a later one said, and was used already, counts again on the way.
         const double miss = miss_;
         size_t p = 0;
         while (p < pictures_.size() && pictures_[p].step <= fixed.t) ++p;
-        pictures_.insert(pictures_.begin() + p, { fixed.t, t, camera, lens, pairs });
+        if (merged) {
+            auto first = std::make_shared<Picture>(std::move(pictures_.back()));
+            first->pairs = *refit;
+            pictures_.back() = { fixed.t, t, camera, lens, pairs, std::move(first) };
+            --p;
+            ++jointCount_;
+        } else pictures_.insert(pictures_.begin() + p, { fixed.t, t, camera, lens, pairs });
         ++p;
         for (; i + 1 < past_.size(); ++i) { Step next; next.calm = past_[i + 1].calm; next.jolt = past_[i + 1].jolt; next.over = past_[i + 1].over; Forward(past_[i], next, past_[i + 1].t, past_[i + 1].push, past_[i + 1].turn); past_[i + 1] = next;
             for (; p < pictures_.size() && pictures_[p].step <= next.t; ++p) {
                 const Picture& o = pictures_[p];
                 Step again = past_[i + 1];
-                if (Correct(again, o.t - again.t, o.camera, o.lens, o.pairs)) past_[i + 1] = again;
+                if (Correct(again, o.t - again.t, o.camera, o.lens, o.pairs, o.first.get())) past_[i + 1] = again;
             }
         }
         miss_ = miss;
@@ -207,7 +232,7 @@ private:
     struct State { V3 p, v; Quat q; V3 gyro, push; double tilt[2]{}; };
     struct Step { double t = 0; bool calm = false, jolt = false; int over = 0; V3 push, turn; State s; double P[N][N]{}; double usual[3]{}, usual_p[3]{}; };   // usual: the push error of an axis from before it was at its limit
 
-    struct Picture { double step, t; Pose camera; Lens lens; std::vector<Pair> pairs; };
+    struct Picture { double step, t; Pose camera; Lens lens; std::vector<Pair> pairs; std::shared_ptr<const Picture> first{}; };
 
     Pose LightsPose(V3 p, Quat q) const {
         const V3 x = Turned(q, what_.Light({ 1, 0, 0 })), y = Turned(q, { 0, 1, 0 }), z = Turned(q, what_.Light({ 0, 0, 1 }));
@@ -297,7 +322,7 @@ private:
         Add(b.s, d);
     }
 
-    bool Correct(Step& b, double later, const Pose& camera, const Lens& lens, const std::vector<Pair>& pairs) {
+    bool Correct(Step& b, double later, const Pose& view, const Lens& optics, const std::vector<Pair>& dots, const Picture* first = nullptr) {
         static constexpr int at[6] = { 0, 1, 2, 6, 7, 8 };   // what a picture says something about: place and turn
         const State from = b.s;
         // Lying still, picture after picture is wrong in the same way: leaning a little is nearly invisible to the sensors,
@@ -305,43 +330,52 @@ private:
         const double learn = b.calm ? 0 : 1, blur = b.calm ? 3 : what_.headset ? 0.7 : 1.5;   // a hand is seen by few lights, and two sensors never quite agree
         // The lights and lenses are off by a little that is the same in the next picture, so many lights do not make it
         // as exact as they would if chance were all. They count as so many at most.
-        const double share = std::min(1.0, 6.0 / pairs.size());
         double all[N]{}, info[6][6], M[36], errs = 0;
         std::vector<double> A, r;
         for (int round = 0; round < 3; ++round) {
             const V3 p = b.s.p + b.s.v * later;
             const Pose lights = LightsPose(p, Unit(b.s.q * Around((b.turn - b.s.gyro) * later)));
-            double g[6]{}, weight = 0, sum = 0;
+            double g[6]{};
             for (auto& x : info) for (double& y : x) y = 0;
-            int near_enough = 0;
-            for (const Pair& l : pairs) {
-                const V3 room = lights(l.light), d = room - camera.t;
-                const V3 y{ camera.r[0].x * d.x + camera.r[1].x * d.y + camera.r[2].x * d.z, camera.r[0].y * d.x + camera.r[1].y * d.y + camera.r[2].y * d.z,
-                            camera.r[0].z * d.x + camera.r[1].z * d.y + camera.r[2].z * d.z };
-                if (y.z < 0.05) continue;
-                const P2 q = lens.Project(y);
-                const double ex = l.dot.x - q.x, ey = l.dot.y - q.y, off = std::hypot(ex, ey);
-                sum += l.weight * off * off; weight += l.weight;
-                near_enough += off < 3;
-                const double limit = round ? 1.5 : 6, w = l.weight * share / (blur * blur) * (off < limit ? 1 : limit / off);
-                constexpr double eps = 1e-6;
-                double J[2][6];
-                const V3 out = room - p;
-                for (int k = 0; k < 6; ++k) {
-                    const V3 axis{ k % 3 == 0 ? 1.0 : 0, k % 3 == 1 ? 1.0 : 0, k % 3 == 2 ? 1.0 : 0 }, m = k < 3 ? axis : Cross(axis, out);
-                    const V3 yy{ camera.r[0].x * m.x + camera.r[1].x * m.y + camera.r[2].x * m.z, camera.r[0].y * m.x + camera.r[1].y * m.y + camera.r[2].y * m.z,
-                                 camera.r[0].z * m.x + camera.r[1].z * m.y + camera.r[2].z * m.z };
-                    const P2 s = lens.Project(y + yy * eps);
-                    J[0][k] = (s.x - q.x) / eps; J[1][k] = (s.y - q.y) / eps;
+            // Accumulate both sets of LED residuals into one six-axis solve.
+            // Check each camera independently so a good view cannot hide a bad one.
+            if (!round) miss_ = 0;
+            auto accumulate = [&](const Pose& camera, const Lens& lens, const std::vector<Pair>& pairs) {
+                const double share = std::min(1.0, 6.0 / pairs.size());
+                double weight = 0, sum = 0;
+                int near_enough = 0;
+                for (const Pair& l : pairs) {
+                    const V3 room = lights(l.light), d = room - camera.t;
+                    const V3 y{ camera.r[0].x * d.x + camera.r[1].x * d.y + camera.r[2].x * d.z, camera.r[0].y * d.x + camera.r[1].y * d.y + camera.r[2].y * d.z,
+                                camera.r[0].z * d.x + camera.r[1].z * d.y + camera.r[2].z * d.z };
+                    if (y.z < 0.05) continue;
+                    const P2 q = lens.Project(y);
+                    const double ex = l.dot.x - q.x, ey = l.dot.y - q.y, off = std::hypot(ex, ey);
+                    sum += l.weight * off * off; weight += l.weight;
+                    near_enough += off < 3;
+                    const double limit = round ? 1.5 : 6, w = l.weight * share / (blur * blur) * (off < limit ? 1 : limit / off);
+                    constexpr double eps = 1e-6;
+                    double J[2][6];
+                    const V3 out = room - p;
+                    for (int k = 0; k < 6; ++k) {
+                        const V3 axis{ k % 3 == 0 ? 1.0 : 0, k % 3 == 1 ? 1.0 : 0, k % 3 == 2 ? 1.0 : 0 }, m = k < 3 ? axis : Cross(axis, out);
+                        const V3 yy{ camera.r[0].x * m.x + camera.r[1].x * m.y + camera.r[2].x * m.z, camera.r[0].y * m.x + camera.r[1].y * m.y + camera.r[2].y * m.z,
+                                     camera.r[0].z * m.x + camera.r[1].z * m.y + camera.r[2].z * m.z };
+                        const P2 s = lens.Project(y + yy * eps);
+                        J[0][k] = (s.x - q.x) / eps; J[1][k] = (s.y - q.y) / eps;
+                    }
+                    for (int k = 0; k < 6; ++k) {
+                        g[k] += w * (J[0][k] * ex + J[1][k] * ey);
+                        for (int m = 0; m < 6; ++m) info[k][m] += w * (J[0][k] * J[0][m] + J[1][k] * J[1][m]);
+                    }
                 }
-                for (int k = 0; k < 6; ++k) {
-                    g[k] += w * (J[0][k] * ex + J[1][k] * ey);
-                    for (int m = 0; m < 6; ++m) info[k][m] += w * (J[0][k] * J[0][m] + J[1][k] * J[1][m]);
-                }
-            }
-            if (weight <= 0) return false;
-            errs = std::sqrt(sum / weight);
-            if (!round) miss_ = errs;
+                if (weight <= 0) return false;
+                errs = std::sqrt(sum / weight);
+                if (!round) miss_ = std::max(miss_, errs);
+                return std::isfinite(errs) && (round != 2 || (errs <= (first ? 1.5 : 2.5) && near_enough * 2 >= (int)pairs.size()));
+            };
+            if (first && !accumulate(first->camera, first->lens, first->pairs)) return false;
+            if (!accumulate(view, optics, dots)) return false;
             // From where it was: P_a (1 + info P_aa)^-1 (g + info * moved so far)
             A.assign(36, 0); r.assign(6, 0);
             for (int k = 0; k < 6; ++k) {
@@ -358,7 +392,6 @@ private:
             if (b.over) for (int i = 9; i < N; ++i) if (i < 12 || i > 14 || !(b.over & 4 << (i - 12))) all[i] = 0;
             b.s = from;
             Add(b.s, all);
-            if (round == 2 && (errs > 2.5 || near_enough * 2 < (int)pairs.size())) return false;
         }
         // Farther than it can have gone?
         double far_off = 0;
@@ -397,6 +430,9 @@ private:
     Followed what_;
     V3 arm_;                    // from the eyes to the motion sensor
     std::deque<Step> past_;     // the last fifth of a second
+    Step prior_{};
+    bool canPair_ = false;
+    unsigned jointCount_ = 0;
     bool on_ = false;
     std::deque<Picture> pictures_;   // the ones used, oldest first
     double seen_ = 0, miss_ = 0;

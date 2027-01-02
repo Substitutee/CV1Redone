@@ -34,6 +34,7 @@ public:
     // The controllers, 0 left and 1 right. HandHere once its factory data is known, HandGone when it is off or asleep.
     void HandHere(int hand, const TouchBody& body);
     void HandGone(int hand);
+    void InvalidateTouchPoses();
     void HandSays(int hand, const uint8_t* message);      // every new message of 28 bytes, right as it comes in
     static constexpr double kTouchLate = 0.00375;          // seconds: how much later than the headset's their motion comes in
     Where hand(int hand) const;                           // the place is that of the middle its lights are measured from

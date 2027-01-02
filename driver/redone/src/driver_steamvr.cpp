@@ -1,6 +1,7 @@
 // driver_steamvr.cpp - the part SteamVR talks to: tells it about the headset, its screens, its lenses and
 // the controllers.
 #include "headset.h"
+#include "native_bridge.h"
 #include "lens.h"
 #include "tether.h"
 #include "touch.h"
@@ -10,6 +11,7 @@
 #pragma warning(disable : 4100)   // names it does not use
 #include "openvr/openvr_driver.h"
 #pragma warning(pop)
+#include "room_video.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -37,9 +39,21 @@ void Log(const char* format, ...) {
     vr::VRDriverLog()->Log(text);
 }
 
+std::string RoomSource() {
+    std::ifstream stream(std::filesystem::path(SettingsPath()).parent_path() / L"room-view.txt");
+    std::string id;
+    std::getline(stream, id);
+    return id;
+}
+
 class Headset final : public vr::ITrackedDeviceServerDriver, public vr::IVRDisplayComponent {
 public:
-    Headset(HeadsetLink& link, float ipd, bool room) : link_(link), ipd_(ipd), room_(room), base_{ 0, room ? 0 : kEyes, 0 } {}
+    Headset(HeadsetLink& link, float ipd, bool room) : link_(link), ipd_(ipd), room_(room), base_{ 0, room ? 0 : kEyes, 0 } {
+        if (room) {
+            const auto serial = RoomSource();
+            if (!serial.empty()) video_ = std::make_unique<RoomVideo>(serial);
+        }
+    }
 
     vr::EVRInitError Activate(uint32_t id) override {
         id_ = id;
@@ -71,6 +85,10 @@ public:
         p->SetFloatProperty(c, vr::Prop_DisplayMinUIAnalogGain_Float, kDimmest);
         p->SetFloatProperty(c, vr::Prop_DisplayMaxAnalogGain_Float, 1.0f);
         vr::VRDriverInput()->CreateBooleanComponent(c, "/proximity", &proximity_);
+        if (video_) {
+            video_->Properties(p, c);
+            Log("cv1: Room View camera advertised\n");
+        }
         GiveSound();
         PlaceEyes();
         Frame();
@@ -87,7 +105,7 @@ public:
         sound_given_ = true;
         Log("cv1: headphones and microphone found\n");
     }
-    void Deactivate() override { id_ = vr::k_unTrackedDeviceIndexInvalid; }
+    void Deactivate() override { if (video_) video_->StopVideoStream(); id_ = vr::k_unTrackedDeviceIndexInvalid; }
     // SteamVR decides when, from its own "Turn off displays after".
     void EnterStandby() override { Sleep(true, "device"); }
     void Sleep(bool on, const char* who) {
@@ -101,6 +119,11 @@ public:
     void SetTimeout(float seconds) { timeout_ = seconds; }
     void Idle(bool on) { idle_ = on ? GetTickCount64() : 0; Log("cv1: %s\n", on ? "nobody is using it" : "in use"); }
     void* GetComponent(const char* name) override {
+        if (video_ && !std::strncmp(name, "IVRCameraComponent_", 19)) {
+            Log("cv1: Room View requested %s\n", name);
+            if (!std::strcmp(name, vr::IVRCameraComponent_Version)) return static_cast<vr::IVRCameraComponent*>(video_.get());
+            if (!std::strcmp(name, "IVRCameraComponent_002")) return static_cast<RoomCamera002*>(video_.get());
+        }
         return std::strcmp(name, vr::IVRDisplayComponent_Version) == 0 ? static_cast<vr::IVRDisplayComponent*>(this) : nullptr;
     }
     void DebugRequest(const char*, char* answer, uint32_t size) override { if (size) *answer = 0; }
@@ -112,7 +135,8 @@ public:
         const V3 neck{ 0, 0.075, -0.0805 };   // heads turn on one, so the eyes swing around a point below and behind them. Meta's measures
         auto put = [](double (&to)[3], V3 v) { to[0] = v.x; to[1] = v.y; to[2] = v.z; };
         const Facing f = link_.facing();
-        const Tracker::Where w = link_.where();
+        Tracker::Where w;
+        if(!NativeCV1::read(0,w))w=link_.where();
         const std::lock_guard<std::mutex> hold(front_lock_);
         put(p.vecPosition, base_);
         if (w.known) {
@@ -225,6 +249,7 @@ private:
     int worn_ = -1;
     bool sound_given_ = false;
     float slider_ = 1.0f, shown_ = 1.0f;
+    std::unique_ptr<RoomVideo> video_;
     bool asleep_ = false;
     ULONGLONG idle_ = 0;      // since when SteamVR sees nobody using it
     float timeout_ = 0;       // SteamVR's "Turn off displays after", in seconds

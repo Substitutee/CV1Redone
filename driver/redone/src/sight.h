@@ -34,6 +34,7 @@ struct HandGuess {
 struct HandSight { Pose pose; std::vector<Pair> pairs; std::vector<int> dots; double miss = 0; int expected = 0; };
 // Near the guess, which way it is turned being known. taken: from StcFree, minus what the other hand has.
 std::vector<char> StcFree(Stc*);
+std::vector<P2> StcCenters(const Stc*);
 bool StcHandNear(Stc*, const Model& hand, const HandGuess& guess, const std::vector<char>& taken, HandSight& out, bool confirm = false);
 // Anywhere, for at most this long. It goes on where it stopped with the next picture.
 bool StcHandSearch(Stc*, const Model& hand, const HandGuess& guess, const std::vector<char>& taken, double seconds, HandSight& out);

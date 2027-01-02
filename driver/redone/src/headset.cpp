@@ -1,4 +1,5 @@
 #include "headset.h"
+#include "native_bridge.h"
 #include "data_path.h"
 #include "hid.h"
 #include "lights.h"
@@ -195,6 +196,12 @@ void HeadsetLink::Session() {
         scale = HidD_GetFeature(head.h, big, sizeof(big)) && big[3] == 4 && !(big[4] & 1) && big[5];
     }
     if (scale) slider.Read(big + 5);
+    NativeCV1::Bridge native;
+    const std::wstring preference = (std::filesystem::path(SettingsPath()).parent_path()/L"controller-tracking.txt").wstring();
+    const auto helper = (std::filesystem::path(SteamDriverPath()).parent_path()/L"meta-test").wstring();
+    bool wanted=false, failed=false, stopping=false, reported=false;
+    ULONGLONG poll=0,stopAt=0;
+    auto note=[&](const char* text){if(tracker_.log)tracker_.log(text);};
     follow(use_sensors_);
 
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);   // a late turn is a view that lags
@@ -210,12 +217,31 @@ void HeadsetLink::Session() {
     trouble_ = Trouble::None;
     const HANDLE events[] = { quit_, in.event.h };
     for (;;) {
-        const DWORD which = WaitForMultipleObjects(2, events, FALSE, 100);
-        if (which == WAIT_OBJECT_0) { alone.lock(); follow(false); power(0, kScreens | kSound); return; }
+        const DWORD which = WaitForMultipleObjects(in.pending ? 2 : 1, events, FALSE, 100);
+        // Rift can reset USB on startup. Preserve the helper and its room anchor
+        // while Windows re-enumerates the same headset, without writing to it.
+        if (!in.pending && which == WAIT_TIMEOUT && native.running()) {
+            Handle next(OpenHeadset(L"mi_00", GENERIC_READ | GENERIC_WRITE, 0));
+            if (next.ok()) {
+                BYTE info[64] = {0x1E};
+                if (HidD_GetFeature(next.h,info,sizeof(info)) &&
+                    serial_ == std::string((char*)info+3,strnlen((char*)info+3,21))) {
+                    Handle stream(OpenHeadset(L"mi_00", GENERIC_READ, FILE_FLAG_OVERLAPPED));
+                    if (stream.ok()) {
+                        std::swap(head.h,next.h);
+                        std::swap(reports.h,stream.h);
+                        in.h=reports.h;
+                        HidD_SetNumInputBuffers(in.h,256);
+                        if (in.Ask()) note("cv1: Meta USB reset complete\n");
+                    }
+                }
+            }
+        }
+        if (which == WAIT_OBJECT_0) { native.close(); alone.lock(); follow(false); power(0, kScreens | kSound); return; }
         const ULONGLONG now = GetTickCount64();
         if (which == WAIT_OBJECT_0 + 1) {
             DWORD got = 0;
-            if (!in.Take(got)) return;   // unplugged
+            if (!in.Take(got)) { if(native.running()) continue; return; }
             if (got >= 48 && in.report[0] == 0x0B) {
                 heard = now;
                 slow = in.report[3] > 4 ? slow + 1 : 0;   // samples since the last report: another program turned it down
@@ -231,7 +257,48 @@ void HeadsetLink::Session() {
                     if (on_turn) on_turn();
                 }
             }
-            if (!in.Ask()) return;
+            if (!in.Ask() && !native.running()) return;
+        }
+        if(now>=poll){
+            poll=now+250;
+            wanted=use_sensors_ && NativeCV1::selected(preference);
+            if(!wanted)failed=false;
+        }
+        if(native.running()){
+            if(!stopping && (!wanted || !native.update())){
+                failed=wanted;stopping=true;stopAt=now;
+                native.requestStop();
+                note("cv1: releasing Meta sensors\n");
+            }
+            if(native.ready() && !reported){reported=true;note("cv1: Meta headset aligned\n");}
+            if(stopping && (native.exited() || now-stopAt>8000)){
+                native.close();
+                if(!in.pending)return;
+                stopping=reported=false;
+                alone.lock();awake();quick();power(kScreens|kSound,0);
+                follow(use_sensors_);alone.unlock();
+                woke=heard=switched=GetTickCount64();
+                note(failed?"cv1: Meta unavailable, restored Redone\n":"cv1: returned sensors to Redone\n");
+            }
+            continue;
+        }
+        if(wanted && !failed && lit && now-start>3500 && alone.try_lock()){
+            const auto anchor=tracker_.now();
+            if(anchor.known && anchor.unseen<.1){
+                NativeCV1::owns=true;
+                follow(false);
+                tracker_.Stop();
+                tracker_.InvalidateTouchPoses();
+                note("cv1: cameras released for Meta\n");
+                if(!native.start(helper,anchor)){
+                    NativeCV1::owns=false;failed=true;
+                    follow(true);
+                    note("cv1: could not start Meta helper\n");
+                }
+                switched=heard=GetTickCount64();
+            }
+            alone.unlock();
+            if(!lit)continue;
         }
         // Waiting while a controller is being told something would make the view lag, so it is tried again instead.
         if (now - woke > 2000 && (alone.try_lock() || (now - woke > 7000 && (alone.lock(), true)))) {

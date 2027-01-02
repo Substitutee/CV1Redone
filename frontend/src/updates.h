@@ -1,7 +1,7 @@
 #pragma once
 
 // Increase once per public package. app.rc embeds this in the EXE for Package.cs.
-#define CV1_BUILD 2002
+#define CV1_BUILD 2003
 
 #ifndef RC_INVOKED
 #include "common.h"

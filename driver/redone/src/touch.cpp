@@ -1,4 +1,5 @@
 #include "touch.h"
+#include "native_bridge.h"
 #include "receiver.h"
 #include "battery.h"
 #include "hid.h"
@@ -165,7 +166,7 @@ bool TouchLink::Listen() {
                 const bool restarted = when && when < clock[t] && (later < 0 || later > 1000000);
                 clock[t] = when;
                 { const std::lock_guard<std::mutex> hold(lock_); words_[t].push_back({ now, restarted }); reader[t].Use(scale_[t]); }
-                headset_.tracker().HandSays(t, m.data());
+                if(!NativeCV1::owns) headset_.tracker().HandSays(t, m.data());
                 if (++moves[t] % 2 == 0 && on_move) on_move(t);
                 reader[t].Take(m.data());
                 // Count the release report too, in case the button came up between power checks.
@@ -199,7 +200,7 @@ bool TouchLink::Speak() {
     for (int t = 0; t < 2; ++t) { power[t].rest = kRest; turn_off_[t] = held_off_[t] = false; }
     struct Gone { TouchLink& me; ~Gone() { for (int t = 0; t < 2; ++t) { { const std::lock_guard<std::mutex> hold(me.lock_); me.now_[t] = {}; me.scale_[t] = {}; } me.headset_.tracker().HandGone(t); me.headset_.TellTouch(t, CV1_TOUCH_OFF, 0, ""); } } } gone{ *this };
     // Never two at a time to the headset; its other part does not wait for this one (see headset.cpp).
-    auto alone = [&](auto say) { const std::lock_guard<std::mutex> hold(headset_.sending()); return say(); };
+    auto alone = [&](auto say) { const std::lock_guard<std::mutex> hold(headset_.sending()); if(NativeCV1::owns)return decltype(say()){}; return say(); };
     const HANDLE events[] = { quit_, shake_ };
     for (;;) {
         if (!headset_.connected()) return false;

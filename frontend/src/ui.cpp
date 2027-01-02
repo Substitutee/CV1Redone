@@ -2,6 +2,8 @@
 #include "ui.h"
 #include "common.h"
 #include "updates.h"
+#include "../../driver/redone/src/data_path.h"
+#include <fstream>
 #include "../../driver/redone/src/battery.h"
 #include "glass/glass.h"
 
@@ -512,6 +514,46 @@ std::string RoomText(const AppState& app) {
     return text;
 }
 
+// A separate preference: never open the preview or touch sensor settings here.
+void RoomViewSelector(const AppState& app) {
+    static const auto path = Cv1Paths::RedoneData(std::filesystem::path(util::ExeDir()) / L"driver" / L"redone") + L"\\steamvr\\room-view.txt";
+    static std::string serial = [] {
+        std::ifstream in(path);
+        std::string s;
+        std::getline(in, s);
+        return s;
+    }();
+    static bool failed = false;
+    std::vector<const char*> labels{ "Disabled" };
+    std::vector<std::string> ids{ "" };
+    int choice = 0;
+    for (const auto& sensor : app.sensors) {
+        if (sensor.serial.empty()) continue;
+        if (sensor.serial == serial) choice = (int)ids.size();
+        labels.push_back(sensor.name.c_str());
+        ids.push_back(sensor.serial);
+    }
+    const std::string missing = "Offline  (" + serial + ")";
+    if (!serial.empty() && !choice) {
+        choice = (int)ids.size();
+        labels.push_back(missing.c_str());
+        ids.push_back(serial);
+    }
+    Glass::SectionHeader("STEAMVR ROOM VIEW");
+    if (Glass::Dropdown("room-view", labels.data(), (int)labels.size(), &choice, ImGui::GetContentRegionAvail().x, "Disabled")) {
+        const auto tmp = path + L".new";
+        std::ofstream out(tmp, std::ios::trunc);
+        out << ids[choice] << '\n';
+        out.close();
+        failed = !out || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (!failed) serial = ids[choice];
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, Glass::InkSoftColor());
+    ImGui::TextWrapped("%s", failed ? "Could not save the Room View camera."
+        : "Shares a fixed sensor view with SteamVR camera apps. Restart SteamVR after changes.");
+    ImGui::PopStyleColor();
+}
+
 void RenderSensors(AppState& app) {
     // A box for the camera picture: as large as fits without changing shape, with the controls in one row below it.
     // The panel under that is reached by scrolling: the picture does not get smaller for it.
@@ -602,6 +644,7 @@ void RenderSensors(AppState& app) {
     const bool usable = measuring ? app.room.state != ROOM_ENDING : !names.empty() && (headset || !app.driver_loaded) && !app.steamvr_connected;
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h + gap + fieldH + gap));
     if (ActionPanel("CALIBRATION", Glass::Icon::Crosshairs, "Recalibrate sensors", note, measuring ? (app.room.solved ? "Done" : "Stop") : "Calibrate", !measuring, usable)) app.recalibrate = true;
+    RoomViewSelector(app);
 }
 
 const ImU32 kGood = IM_COL32(52, 199, 89, 255), kWarn = IM_COL32(255, 214, 10, 255), kBad = IM_COL32(255, 69, 58, 255),
@@ -789,7 +832,53 @@ void RenderHeadset(AppState& app) {
     Glass::EndPanel();
 }
 
+// The driver reads this preference while running.
+void ControllerTrackingSelector() {
+    static const auto path = Cv1Paths::RedoneData(std::filesystem::path(util::ExeDir()) / L"driver" / L"redone") + L"\\steamvr\\controller-tracking.txt";
+    static const bool available = []{
+        const auto folder=std::filesystem::path(util::ExeDir())/L"driver"/L"redone"/L"meta-test";
+        return GetFileAttributesW((folder/L"touch.exe").c_str())!=INVALID_FILE_ATTRIBUTES &&
+               GetFileAttributesW((folder/L"Rift.dll").c_str())!=INVALID_FILE_ATTRIBUTES;
+    }();
+    static int preference = [] {
+        std::ifstream in(path);
+        std::string version;
+        std::getline(in, version);
+        return version=="Meta" && available ? 2 : version == "3.0" ? 1 : 0;
+    }();
+    const char* modes[] = { "Redone 2.0", "Redone 3.0 (experimental)", "Meta (experimental)" };
+    int choice = preference;
+    if (Glass::Dropdown("controller-tracking", modes, available ? 3 : 2, &choice, ImGui::CalcItemWidth(), modes[0])) {
+        const auto tmp = path + L".new";
+        std::ofstream out(tmp, std::ios::trunc);
+        out << (choice == 2 ? "Meta\n" : choice == 1 ? "3.0\n" : "2.0\n");
+        out.close();
+        if (out && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+            preference = choice;
+        else
+            MessageBoxW(nullptr, L"Could not save the controller tracking mode.", L"CV1 Redone", MB_OK | MB_ICONWARNING);
+    }
+}
+
 void RenderControllers(AppState& app) {
+    static int page = 0;
+    const char* pages[] = { "Devices", "Settings" };
+    // SegmentedControl uses 90% of the remaining width. Center it over the cards.
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x / 11.0f);
+    page = Glass::SegmentedControl("controller-page", pages, 2, page);
+    ImGui::Spacing();
+    if (page == 1) {
+        Glass::BeginPanel("TRACKING ALGORITHM");
+        ControllerTrackingSelector();
+        Glass::EndPanel();
+
+        Glass::BeginPanel("VIBRATION");
+        PanelSlider("Strength", &app.headset_settings.vibration, 0.0f, kMaxVibration, "%.0f%%");
+        app.headset_settings.vibration = std::round(app.headset_settings.vibration);
+        Glass::EndPanel();
+        return;
+    }
+
     const Cv1Status& now = app.driver;
     Cv1Receiver ft{};
     if (kFreeTouchEnabled) Driver::Receiver(ft);
@@ -803,7 +892,7 @@ void RenderControllers(AppState& app) {
         ImGui::PopID();
     }
     if (receivers) Glass::EndList();
-    Glass::BeginList("PAIRED");   // all that belong to the headset, connected or not
+    Glass::BeginList("PAIRED CONTROLLERS");
     std::vector<Cv1Touch> all(now.touch, now.touch + now.touches);
     for (int side = 0; side < 2; ++side)   // connected, but not in the list: the headset has not said which one it is itself
         if (now.touch_state[side] != CV1_TOUCH_OFF && std::none_of(all.begin(), all.end(), [&](const Cv1Touch& t) { return t.side == side; })) all.push_back({ side, "?", true });
@@ -815,13 +904,13 @@ void RenderControllers(AppState& app) {
             std::any_of(std::begin(ft.serial), std::end(ft.serial), [&](const auto& id) { return serial == id; })) continue;
         const Cv1Device d{ side ? CV1_TOUCH_RIGHT : CV1_TOUCH_LEFT, {} };
         Part part = Describe(app, d);
-        if (serial.size() > 1) part.name += "  (" + serial + ")";   // "?": it has not said
+        const char* detail = serial.size() > 1 ? serial.c_str() : nullptr;
         ImGui::PushID((int)i);
-        if (now.radio_off) StatusRow(part, "Headset radio is off", kBad);
+        if (now.radio_off) StatusRow(part, "Headset radio is off", kBad, detail);
         else {
             // While SteamVR runs our driver passes it on. Another driver would not.
             const bool can = (state == CV1_TOUCH_AWAKE || state == CV1_TOUCH_ASLEEP) && (!app.steamvr_connected || app.headset.running);
-            if (StatusRow(part, TouchState(state), state == CV1_TOUCH_AWAKE ? kGood : kIdle, nullptr, can, "Turn off", all[i].current ? ChargeOf(app, side) : Charge{})) Driver::TurnOff(side);
+            if (StatusRow(part, TouchState(state), state == CV1_TOUCH_AWAKE ? kGood : kIdle, detail, can, "Turn off", all[i].current ? ChargeOf(app, side) : Charge{})) Driver::TurnOff(side);
         }
         ImGui::PopID();
     }
@@ -833,13 +922,13 @@ void RenderControllers(AppState& app) {
         ImGui::PushID(100 + i);
         Part part{ Glass::Icon::Gamepad, nullptr, "Touch" };
         if (ft.side[i] > 1) part = Describe(app, Cv1Device{ ft.side[i] == 2 ? CV1_TOUCH_LEFT : CV1_TOUCH_RIGHT, {} });
-        if (ft.serial[i][0]) part.name += "  (" + std::string(ft.serial[i]) + ")";
+        const char* detail = ft.serial[i][0] ? ft.serial[i] : nullptr;
         static bool low[kReceiverSlots]{};
         const int mv = ft.live[i] ? ft.mv[i] : 0;
         const int level = TouchBattery::Level(mv, app.headset_settings.battery_nimh);
         low[i] = mv && TouchBattery::Low(level, low[i]);
         if (StatusRow(part, ft.turningOff && ft.live[i] ? "Turning off..." : ft.live[i] ? "Connected (FreeTouch)" : "Not connected (FreeTouch)", ft.live[i] ? kGood : kIdle,
-                      nullptr, ft.CanTurnOff(i), "Turn off", ChargeReading(app, mv, level, low[i])))
+                      detail, ft.CanTurnOff(i), "Turn off", ChargeReading(app, mv, level, low[i])))
             Driver::ReceiverOff(ft.chip, 2 * i + ft.side[i]);
         ImGui::PopID();
     }
@@ -882,13 +971,8 @@ void RenderControllers(AppState& app) {
     }
 
     Glass::BeginPanel("BATTERY");
-    Glass::RowToggle(Glass::Icon::None, 0, "Show percentage", &app.headset_settings.battery_percent);
+    Glass::RowToggle(Glass::Icon::None, 0, "Show battery percentage", &app.headset_settings.battery_percent);
     Glass::RowToggle(Glass::Icon::None, 0, "Rechargeable batteries (NiMH, 1.2 V)", &app.headset_settings.battery_nimh);
-    Glass::EndPanel();
-
-    Glass::BeginPanel("VIBRATION");
-    PanelSlider("Strength", &app.headset_settings.vibration, 0.0f, kMaxVibration, "%.0f%%");
-    app.headset_settings.vibration = std::round(app.headset_settings.vibration);
     Glass::EndPanel();
 }
 

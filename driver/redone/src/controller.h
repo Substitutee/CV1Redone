@@ -145,7 +145,16 @@ public:
         p.qWorldFromDriverRotation.w = p.qDriverFromHeadRotation.w = p.qRotation.w = 1.0;
         p.deviceIsConnected = here_;
         p.result = vr::TrackingResult_Running_OutOfRange;
-        const Tracker::Where w = link_.where(touch_);
+        Tracker::Where w;
+        if(touch_<2 && NativeCV1::read(touch_+1,w)){
+            if(!here_ || !w.known)return p;
+            p.qRotation={w.q.w,w.q.x,w.q.y,w.q.z};
+            auto put=[](double (&a)[3],V3 v){a[0]=v.x;a[1]=v.y;a[2]=v.z;};
+            put(p.vecPosition,w.at);put(p.vecVelocity,w.going);put(p.vecAngularVelocity,w.turning);
+            p.poseIsValid=true;p.result=vr::TrackingResult_Running_OK;
+            return p;
+        }
+        w=link_.where(touch_);
         if (!here_ || !w.known) return p;
         const Quat back = Around({ kHandTurn, 0, 0 }), q = w.q * back;
         const V3 off = Turned(back, V3{ touch_ % 2 ? kHandShift.x : -kHandShift.x, -kHandShift.y, -kHandShift.z });   // to the model's middle
