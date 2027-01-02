@@ -4,6 +4,7 @@
 #include "battery.h"
 #include "hid.h"
 #include "pair.h"
+#include "paired.h"
 #include "power.h"
 #include "touch_body.h"
 #include <algorithm>
@@ -75,8 +76,51 @@ struct FactoryText {
         scale.ends = file.substr(0, file.size() - 5) + L"-stick.txt";
         return done = true;
     }
+    // The same from the file alone, for when the Touch cannot be asked.
+    bool Known(const std::wstring& name, TouchScale& scale) {
+        if (done || name.empty()) return false;
+        std::ifstream f(name.c_str(), std::ios::binary);
+        const std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (!scale.Read(all)) return false;
+        file = name; text = all;
+        scale.ends = file.substr(0, file.size() - 5) + L"-stick.txt";
+        return done = true;
+    }
 private:
     bool Fail(ULONGLONG now) { wait = now + (++failed > 20 ? 10000 : 200); return false; }
+};
+// Which Touch was last used in each hand, and its factory file. Meta's tracking has the headset's radio to itself, so a
+// controller that is switched on then cannot be asked who it is.
+struct LastTouch {
+    std::string serial[2], file[2];
+    static std::wstring Folder() { const std::wstring s = SettingsPath(); return s.substr(0, s.find_last_of(L'\\') + 1); }
+    void Load() {
+        PairedList paired;   // what the app knows
+        paired.Load(Folder() + L"controllers.txt");
+        for (int t = 0; t < 2; ++t) { const auto all = paired.Get(t); if (!all.empty() && all[0] != "?") serial[t] = all[0]; }
+        std::ifstream f((Folder() + L"last-touch.txt").c_str());
+        for (int t = 0; t < 2; ++t) { std::string s, n; if (!(f >> s >> n)) break; if (s != "-") { serial[t] = s; file[t] = n == "-" ? "" : n; } }
+    }
+    std::wstring Path(int t) const {
+        if (file[t].empty()) return {};
+        const std::wstring own = Folder(), up = own.substr(0, own.size() - 1);
+        return up.substr(0, up.find_last_of(L'\\') + 1) + std::wstring(file[t].begin(), file[t].end());
+    }
+    void Keep(int t, const std::string& is, const std::wstring& path) {
+        const std::wstring name = path.substr(path.find_last_of(L'\\') + 1);
+        std::string plain;
+        for (wchar_t c : name) plain += (char)c;   // only ever touch-<hex>.json
+        if (serial[t] == is && file[t] == plain) return;
+        serial[t] = is; file[t] = plain;
+        const std::wstring to = Folder() + L"last-touch.txt", fresh = to + L".new";
+        bool good = false;
+        {
+            std::ofstream f(fresh.c_str());
+            for (int i = 0; i < 2; ++i) f << (serial[i].empty() ? "-" : serial[i]) << ' ' << (file[i].empty() ? "-" : file[i]) << '\n';
+            f.flush(); good = f.good();
+        }
+        if (good) MoveFileExW(fresh.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
 };
 }  // namespace
 
@@ -194,6 +238,9 @@ bool TouchLink::Speak() {
     FactoryText factory[2];
     std::string serial[2];
     bool named[2]{};      // asked since it last woke up
+    bool guessed[2]{};    // not asked: the one that was used last
+    LastTouch before;
+    before.Load();
     bool let_go[2]{};     // held long enough: off as far as SteamVR is concerned, though it waits to be let go
     ULONGLONG asked[2]{}, last[2]{}, ending = 0;
     { const std::lock_guard<std::mutex> hold(lock_); for (auto& w : words_) w.clear(); }
@@ -247,19 +294,23 @@ bool TouchLink::Speak() {
                 { const std::lock_guard<std::mutex> hold(lock_); due = vibration_[t].Next(Clock(), volume, shake); }
                 if (due && !alone([&] { return TouchVibrate(radio.h, t, shake.frequency, shake.strength); })) { const std::lock_guard<std::mutex> hold(lock_); vibration_[t].Lost(); }
             }
-            if (state == CV1_TOUCH_OFF) { if (!serial[t].empty()) headset_.tracker().HandGone(t); serial[t].clear(); battery[t] = {}; factory[t] = {}; asked[t] = 0; named[t] = false; }   // it may be another one next time
+            if (state == CV1_TOUCH_OFF) { if (!serial[t].empty()) headset_.tracker().HandGone(t); serial[t].clear(); battery[t] = {}; factory[t] = {}; asked[t] = 0; named[t] = guessed[t] = false; }   // it may be another one next time
             else if (!ending) {
                 now = GetTickCount64();
-                if (state == CV1_TOUCH_ASLEEP) named[t] = false;
+                if (state == CV1_TOUCH_ASLEEP || (guessed[t] && !NativeCV1::owns)) named[t] = false;
                 if (awake && !named[t] && now - asked[t] >= 300) {
                     asked[t] = now;
-                    const std::string is = alone([&] { return TouchSerial(radio.h, t); });
+                    std::string is = alone([&] { return TouchSerial(radio.h, t); });
+                    if (!is.empty()) guessed[t] = false;
+                    else if (NativeCV1::owns && serial[t].empty()) { is = before.serial[t]; guessed[t] = !is.empty(); }
                     named[t] = !is.empty();
                     if (named[t] && is != serial[t]) { headset_.tracker().HandGone(t); serial[t] = is; battery[t] = {}; factory[t] = {}; }
                 }
                 if (battery[t].Due(now, awake, state == CV1_TOUCH_ASLEEP, last[t])) battery[t].Said(now, alone([&] { return TouchVoltage(radio.h, t, !awake); }), awake);
                 TouchScale scale;
-                if (awake && !serial[t].empty() && factory[t].Step(now, scale, [&](int at, int count, char* out) { return alone([&] { return TouchMemory(radio.h, t, at, count, out); }); })) {
+                const bool same = NativeCV1::owns && serial[t] == before.serial[t];
+                if (awake && !serial[t].empty() && ((same && factory[t].Known(before.Path(t), scale)) || factory[t].Step(now, scale, [&](int at, int count, char* out) { return alone([&] { return TouchMemory(radio.h, t, at, count, out); }); }))) {
+                    if (!guessed[t]) before.Keep(t, serial[t], factory[t].file);
                     if (TouchBody body; body.Read(factory[t].text)) headset_.tracker().HandHere(t, body);
                     const std::lock_guard<std::mutex> hold(lock_);
                     scale_[t] = scale;

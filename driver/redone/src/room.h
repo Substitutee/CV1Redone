@@ -96,7 +96,7 @@ inline bool SaveLayout(const std::wstring& path, const Layout& now, bool instead
 // pose: from the headset to that camera. wrong: it leans a way it cannot. The lights are the right ones then, but the
 // front is nearly flat, and from afar a flat thing looks much the same leaning towards you or away.
 struct Seen { int sensor = 0; Pose pose; std::vector<Pair> pairs; bool wrong = false; };
-struct Moment { V3 up; std::vector<Seen> seen; };                      // one flash. up: as the headset's lights are laid out
+struct Moment { V3 up; std::vector<Seen> seen; bool hand = false; };                      // one flash. up: as the headset's lights are laid out
 
 struct Solved {
     bool ok = false;

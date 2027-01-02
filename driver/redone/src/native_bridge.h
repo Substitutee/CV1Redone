@@ -56,9 +56,8 @@ class Bridge {
 public:
     bool ready()const{return aligned;}
     bool running()const{return process!=nullptr;}
-    bool start(const std::wstring& directory,const Tracker::Where& reference){
+    bool start(const std::wstring& exe,const std::wstring& dll,const Tracker::Where& reference){
         if(!reference.known || reference.unseen>.1)return false;
-        const auto exe=directory+L"\\touch.exe",dll=directory+L"\\Rift.dll";
         if(GetFileAttributesW(exe.c_str())==INVALID_FILE_ATTRIBUTES||GetFileAttributesW(dll.c_str())==INVALID_FILE_ATTRIBUTES)return false;
         started=GetTickCount64();anchor=reference;aligned=false;settled=0;lastGood=0;
         auto pid=std::to_wstring(GetCurrentProcessId());
@@ -67,9 +66,9 @@ public:
         if(!mapping||GetLastError()==ERROR_ALREADY_EXISTS){close();return false;}
         shared=(Stream*)MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,sizeof(Stream));
         if(!shared){close();return false;}
-        auto line=L"\""+exe+L"\" \""+dll+L"\" "+key+L" "+pid;
+        auto line=L"\""+exe+L"\" --meta \""+dll+L"\" "+key+L" "+pid;
         PROCESS_INFORMATION p{};STARTUPINFOW si{};si.cb=sizeof(si);
-        if(!CreateProcessW(exe.c_str(),line.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,directory.c_str(),&si,&p)){close();return false;}
+        if(!CreateProcessW(exe.c_str(),line.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&p)){close();return false;}
         CloseHandle(p.hThread);process=p.hProcess;
         return true;
     }
@@ -104,7 +103,7 @@ public:
             if(w.known){
                 w.at=translation+Turned(yaw,w.at);w.q=yaw*w.q;
                 w.going=Turned(yaw,w.going);
-                if(i && (Len(vec(poses[i].position))<.15 || Len(w.at-out[0].at)>2.5))w={};
+                if(i && Len(vec(poses[i].position))<.15)w={};
             }
             published[i]=w;ticks[i]=poses[i].tick;
         }

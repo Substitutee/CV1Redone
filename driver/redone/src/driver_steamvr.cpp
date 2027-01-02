@@ -323,6 +323,7 @@ public:
     const char* const* GetInterfaceVersions() override { return vr::k_InterfaceVersions; }
     void RunFrame() override {
         if (!headset_) return;
+        link_.Called();
         vr::VREvent_t e;
         while (vr::VRServerDriverHost()->PollNextEvent(&e, sizeof(e))) {
             const bool mine = e.trackedDeviceIndex == headset_->id();
@@ -391,7 +392,8 @@ private:
     }
     // The sensors, where they are in the room. One that is not plugged in shows up once it is.
     void Cameras() {
-        const std::vector<Tracker::Eye> now = link_.sensors();
+        if (!NativeCV1::owns) eyes_ = link_.sensors();   // while Meta has them they stand where they stood
+        const std::vector<Tracker::Eye>& now = eyes_;
         for (const Tracker::Eye& e : now) {
             const auto known = std::find_if(cameras_.begin(), cameras_.end(), [&](const auto& c) { return c->serial == e.serial; });
             if (known != cameras_.end() || !e.on) continue;
@@ -426,6 +428,7 @@ private:
     TouchLink touches_{ link_ };
     std::vector<std::unique_ptr<Controller>> controllers_;
     std::vector<std::unique_ptr<Camera>> cameras_;
+    std::vector<Tracker::Eye> eyes_;
     std::atomic<Controller*> held_[kTrackedTouches]{};
     bool nimh_ = false;
     float controllers_timeout_ = 0;        // SteamVR's "Turn off controllers after", in seconds

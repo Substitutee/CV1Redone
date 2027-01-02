@@ -83,7 +83,7 @@ void HeadsetLink::Stop() {
     SetEvent(quit_);
     thread_.join();
     tracker_.Stop();
-    if (state_) { state_->tick = 0; UnmapViewOfFile(state_); }
+    if (state_) { state_->tick = state_->called = 0; UnmapViewOfFile(state_); }
     if (memory_) CloseHandle(memory_);
     CloseHandle(quit_);
     quit_ = memory_ = nullptr;
@@ -198,7 +198,9 @@ void HeadsetLink::Session() {
     if (scale) slider.Read(big + 5);
     NativeCV1::Bridge native;
     const std::wstring preference = (std::filesystem::path(SettingsPath()).parent_path()/L"controller-tracking.txt").wstring();
-    const auto helper = (std::filesystem::path(SteamDriverPath()).parent_path()/L"meta-test").wstring();
+    // Meta's tracking runs in the app's own exe; its Rift.dll is the user's copy (frontend/src/meta_file.h).
+    const auto helper = (std::filesystem::path(SteamDriverPath()).parent_path().parent_path().parent_path()/L"CV1 Redone.exe").wstring();
+    const auto rift = (std::filesystem::path(SettingsPath()).parent_path().parent_path()/L"meta-test"/L"Rift.dll").wstring();
     bool wanted=false, failed=false, stopping=false, reported=false;
     ULONGLONG poll=0,stopAt=0;
     auto note=[&](const char* text){if(tracker_.log)tracker_.log(text);};
@@ -282,7 +284,9 @@ void HeadsetLink::Session() {
             }
             continue;
         }
-        if(wanted && !failed && lit && now-start>3500 && alone.try_lock()){
+        // A controller that is on but never told its name would stay unknown while Meta has the radio, so it gets a moment for it.
+        const auto unnamed=[&]{ if(state_)for(const auto& t:state_->touch)if(t.state==CV1_TOUCH_AWAKE && !t.serial[0])return true; return false; };
+        if(wanted && !failed && lit && now-start>3500 && (now-start>12000 || !unnamed()) && alone.try_lock()){
             const auto anchor=tracker_.now();
             if(anchor.known && anchor.unseen<.1){
                 NativeCV1::owns=true;
@@ -290,7 +294,7 @@ void HeadsetLink::Session() {
                 tracker_.Stop();
                 tracker_.InvalidateTouchPoses();
                 note("cv1: cameras released for Meta\n");
-                if(!native.start(helper,anchor)){
+                if(!native.start(helper,rift,anchor)){
                     NativeCV1::owns=false;failed=true;
                     follow(true);
                     note("cv1: could not start Meta helper\n");

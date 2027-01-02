@@ -130,6 +130,7 @@ struct Cv1Headset {
     bool running;                // the driver is running right now; the rest is only known then
     bool connected, worn;
     bool no_picture;       // while running: HDMI is out
+    bool in_steamvr;             // SteamVR has our driver loaded and is using it
     bool loose;                  // its cable came out at the headset; known without the driver too
     int  proximity;              // what the wear sensor says
     bool usb_driver;             // the sensors' Windows driver is there

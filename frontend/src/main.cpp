@@ -636,7 +636,10 @@ int RunGui(HINSTANCE instance) {
 
 } // namespace
 
+int RunMeta(int argc, wchar_t** argv);   // meta.cpp
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    if (__argc >= 3 && !wcscmp(__wargv[1], L"--meta")) return RunMeta(__argc - 1, __wargv + 1);
     ImGui_ImplWin32_EnableDpiAwareness();
     return RunGui(instance);
 }

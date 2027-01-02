@@ -88,6 +88,7 @@ CV1_API void Cv1ReadHeadset(Cv1Headset* out) {
     const HANDLE memory = OpenFileMappingW(FILE_MAP_READ, FALSE, kDriverMemory);
     if (!memory) return;
     if (const DriverState* s = (const DriverState*)MapViewOfFile(memory, FILE_MAP_READ, 0, 0, sizeof(DriverState))) {
+        out->in_steamvr = s->version == kDriverVersion && s->called && GetTickCount64() - s->called < 3000;
         if (s->version == kDriverVersion && GetTickCount64() - s->tick < 2000) {
             out->running = true;
             out->connected = s->connected != 0; out->worn = s->worn != 0;

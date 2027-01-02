@@ -52,6 +52,7 @@
     <ResourceCompile Include="app.rc" />
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\ui.cpp" />
+    <ClCompile Include="src\meta.cpp" />
     <ClCompile Include="src\drag_layer.cpp" />
     <ClCompile Include="src\glass_config.cpp" />
     <ClCompile Include="src\glass\glass.cpp" />

@@ -4,10 +4,12 @@
 #include "fusion.h"
 #include "sensor.h"
 #include "room.h"
+#include "settle.h"
 #include "sight.h"
 #include "tape.h"
 #include "room_feed.h"
-#include "joint_optical.h"
+#include "simple.h"
+#include "base.h"
 #include "touch_body.h"
 #include <atomic>
 #include <cstdio>
@@ -84,6 +86,7 @@ V3 PlaceOf(const Pose& camera, const Lens& lens, const std::vector<Pair>& pairs,
 }  // namespace
 
 struct Tracker::Inside {
+    static constexpr double kOther = 0.02;   // metres: farther apart than this it is another sensor
     // Learn the small relative pointing error of each sensor against the
     // first sensor. Keep the saved room, baseline lengths and HMD fixed.
     struct Alignment {
@@ -146,12 +149,17 @@ struct Tracker::Inside {
     };
 
     struct Eye {   // one sensor
+        Lines::Finder finder;           // of tracking 3.0
         Alignment alignment;
         struct RingFit { double flash = -1; V3 at; int misses = 0; } ringFit[kTrackedTouches];
         int leans[kTrackedTouches] = {};              // for each controller: which other ways of leaning were tried
         int looks[kTrackedTouches] = {};              // for each controller: how often this sensor had to search. Its own count, or two sensors take turns and one never gets to look afresh
         std::string serial;
         Pose camera;
+        Pose from, to;                  // on its way to a better place
+        double leaves = -1, takes = 0;
+        double glanced = -1;            // when it last looked for a controller that only others see
+        Lens lens;
         // A stalled stream can resume with an old image. Isolated late
         // frames are common. Only guard a stream with recurring gaps.
         double previousFrame = -1, previousGap = -1;
@@ -203,7 +211,7 @@ struct Tracker::Inside {
         V3 camera{};
         double last = -1, other = -1;
         void observe(double t, V3 origin) {
-            if (last >= 0 && Len(camera - origin) > 0.001)
+            if (last >= 0 && Len(camera - origin) > kOther)
                 other = std::max(other, std::min(t, last));
             if (t > last) { last = t; camera = origin; }
         }
@@ -402,10 +410,10 @@ struct Tracker::Inside {
             int filled = 0, cursor = 0;
 
             void observe(double t, V3 a, V3 b, V3 axis, double value, double speed) {
-                if (t <= last || (t - last <= 0.05 && Len(a - primary) < 0.001 && Len(b - secondary) > 0.001)) return;
+                if (t <= last || (t - last <= 0.05 && Len(a - primary) < kOther && Len(b - secondary) > kOther)) return;
                 if (speed > 0.45) { *this = {}; return; }
                 if (std::fabs(value) > 0.060) return;
-                if (Len(a - primary) > 0.001 || Len(b - secondary) > 0.001) *this = {};
+                if (Len(a - primary) > kOther || Len(b - secondary) > kOther) *this = {};
                 // A short break discards the votes, not an already settled
                 // correction. Its separate deadline still applies.
                 if (t - last > 0.22) filled = cursor = 0;
@@ -440,8 +448,8 @@ struct Tracker::Inside {
         void observe(double t, V3 a, V3 b, V3 axis, double correction, double speed) {
             if (t <= last) return;
             // With more than two sensors keep a consistent confirming view.
-            if (t - last <= 0.05 && Len(a - primary) < 0.001 && Len(b - secondary) > 0.001) return;
-            if (t - last > 0.05 || Len(a - primary) > 0.001) resetMotion();
+            if (t - last <= 0.05 && Len(a - primary) < kOther && Len(b - secondary) > kOther) return;
+            if (t - last > 0.05 || Len(a - primary) > kOther) resetMotion();
             // Do not start correcting a resting hand from intermittent sightings.
             if (speed < 0.18 && Dot(goal, goal) == 0) { resetMotion(); return; }
             primary = a; secondary = b; last = t;
@@ -495,7 +503,7 @@ struct Tracker::Inside {
         RangeCheck depth;
         RestEstimate rest;
         RingRay ray, priorRay;
-        JointOptical::Frame optical;
+        Simple simple;                  // what 3.0 has of it
         int holds[4]{}, poorFit = 0;
         bool here = false;
         TouchBody body;
@@ -536,6 +544,10 @@ struct Tracker::Inside {
     int session = 0;                    // goes up with every headset that is plugged in; odd while it is there
     ImuCalibration factory;
     Fusion fusion;
+    Simple head = HeadLike();            // the headset in tracking 3.0
+    int head_refused = 0;
+    V3 head_push;
+    static Simple HeadLike() { Simple s; const Followed is; s.imu = is.arm; s.noise = { is.push_noise, is.push_share, is.turn_noise, is.turn_share, 6, 0.2, 100 }; return s; }
     Hand hands[kTrackedTouches];
     Quat level;                         // from the motion sensor alone, to know which way is up at the start
     V3 drift;
@@ -560,10 +572,133 @@ struct Tracker::Inside {
         if (log && *log) (*log)(text);
     }
 
+    // ---- Keeping the places of the sensors right ----
+    Settle settle;
+    std::wstring places;                // the file they are saved in
+    Layout layout;                      // as it is in use, or soon will be
+    std::thread settler;
+    bool alone = false;                 // test programs: work it out on the spot
+    double tried = -1;
+
+    void Settled(const Settle::Answer& a) {   // holds the lock
+        if (!a.ok || a.layout.sensors.size() != eyes.size()) return;
+        double shift = 0, turned = 0;
+        for (size_t i = 0; i < eyes.size(); ++i) {
+            shift = std::max(shift, Len(a.layout.sensors[i].pose.t - eyes[i]->camera.t));
+            turned = std::max(turned, Between(a.layout.sensors[i].pose, eyes[i]->camera));
+        }
+        if (shift < 0.002 && turned < 0.05) return;
+        if (joint && base_solved && !a.from_base && shift <= 0.10 && turned <= 5) return;   // base.h knows it better. This one is for a sensor that was moved
+        // So slowly that nobody sees the room move. One that was knocked over is useless where it was: there at once.
+        const bool knocked = shift > 0.10 || turned > 5;
+        for (size_t i = 0; i < eyes.size(); ++i) {
+            Eye& e = *eyes[i];
+            e.from = e.camera; e.to = a.layout.sensors[i].pose; e.leaves = time; e.takes = knocked ? 0 : std::max(shift / 0.004, turned / 0.1);
+        }
+        layout = a.layout;
+        if (knocked) settle.Forget();
+        if (a.from_base) return;
+        Say("cv1: sensors put right by %.1f cm and %.2f degrees: %.2f pixels off before, %.2f now, from %d places\n", shift * 100, turned, a.before, a.after, a.places);
+        if (!places.empty() && !SaveLayout(places, layout, true)) Say("cv1: could not save the places of the sensors\n");
+    }
+    void Glide(Eye& e) {   // holds the lock
+        if (e.leaves < 0) return;
+        const double f = e.takes > 0 ? std::clamp((time - e.leaves) / e.takes, 0.0, 1.0) : 1;
+        if (f >= 1) { e.camera = e.to; e.leaves = -1; return; }
+        Pose p;
+        p.t = e.from.t * (1 - f) + e.to.t * f;
+        p.r[0] = Unit(e.from.r[0] * (1 - f) + e.to.r[0] * f);
+        const V3 y = e.from.r[1] * (1 - f) + e.to.r[1] * f;
+        p.r[1] = Unit(y - p.r[0] * Dot(y, p.r[0]));
+        p.r[2] = Cross(p.r[0], p.r[1]);
+        e.camera = p;
+    }
+    bool DueNow(Settle::Task& job) {   // holds the lock
+        if (eyes.size() < 2 || layout.sensors.size() != eyes.size() || !settle.Due() || (tried >= 0 && time - tried < 3)) return false;
+        for (const auto& e : eyes) if (e->leaves >= 0) return false;
+        tried = time;
+        std::vector<Lens> lenses;
+        for (const auto& e : eyes) lenses.push_back(e->lens);
+        job = settle.Take(lenses, layout);
+        return true;
+    }
+    void KeepSettled() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        while (!quit) {
+            Sleep(100);
+            Settle::Task job;
+            { std::lock_guard<std::mutex> l(lock); if (!DueNow(job)) continue; }
+            const Settle::Answer a = Settle::Work(std::move(job));
+            std::lock_guard<std::mutex> l(lock);
+            if (!quit) Settled(a);
+        }
+    }
+    int Number(const Eye& e) const { int i = 0; while (eyes[i].get() != &e) ++i; return i; }
+    // A controller as this sensor alone sees it, whether that fits with the others or not.
+    void Glimpsed(const Eye& e, int which, const Hand& h, const HandSight& s, double t) {   // holds the lock
+        if (s.pairs.size() < 6 || s.miss > 0.8 || h.good < kSure || !h.fusion.on() || h.over >= t) return;
+        const Tracked m = h.fusion.Now();
+        if (Len(m.going) > 1.5 || Len(m.turning) > 6) return;
+        settle.Saw(which, Number(e), t, s.pose, s.pairs, Turned(Fusion::Back(LevelAt(h, t)), { 0, 1, 0 }));
+    }
+
     Tape tape;
     std::shared_mutex pipeline;
     std::wstring modePath;
     bool joint = false;
+    // Tracking 3.0 places the headset with base.h: from all sensors' lights together, for every flash anew. Turning still comes
+    // from the motion sensor in head, and so do the controllers from simple.h, until base.h can do those too.
+    Base both;
+    bool base_live = true, base_solved = false;
+    std::vector<Pose> base_told;
+    std::vector<bool> base_glass;
+    std::vector<Lines::Eye> BaseEyes() {   // holds the lock
+        std::vector<Lines::Eye> all;
+        base_told.clear(); base_glass.clear();
+        for (const auto& e : eyes) {
+            base_told.push_back(e->camera); base_glass.push_back(e->previousFrame >= 0);
+            Lines::Eye o;
+            for (int i = 0; i < 3; ++i) o.stands.row[i] = { e->camera.r[i].x, e->camera.r[i].y, e->camera.r[i].z };
+            o.stands.at = { e->camera.t.x, e->camera.t.y, e->camera.t.z };
+            o.glass = { e->lens.f, e->lens.cx, e->lens.cy, { e->lens.k[0], e->lens.k[1], e->lens.k[2], e->lens.k[3] } };
+            all.push_back(o);
+        }
+        return all;
+    }
+    void BaseCare() {   // holds the lock
+        for (const std::string& n : both.News()) Say("%s", n.c_str());
+        if (both.on()) {
+            std::vector<Lines::Eye> better;
+            if (both.Better(better) && better.size() == eyes.size()) {
+                // All of 3.0 uses them, or the controllers would be off from the headset. Not written down: it learns this anew each time.
+                Settle::Answer a;
+                a.ok = true; a.layout = layout; a.from_base = true;
+                for (size_t i = 0; i < better.size() && i < a.layout.sensors.size(); ++i) {
+                    Pose& p = a.layout.sensors[i].pose;
+                    for (int k = 0; k < 3; ++k) p.r[k] = { better[i].stands.row[k].x, better[i].stands.row[k].y, better[i].stands.row[k].z };
+                    p.t = { better[i].stands.at.x, better[i].stands.at.y, better[i].stands.at.z };
+                }
+                base_solved = true;
+                Settled(a);
+                for (size_t i = 0; i < base_told.size() && i < a.layout.sensors.size(); ++i) base_told[i] = a.layout.sensors[i].pose;
+                return;
+            }
+            bool moved = false;
+            for (size_t i = 0; i < eyes.size(); ++i) {
+                if (eyes[i]->leaves >= 0) return;
+                moved = moved || base_glass[i] != (eyes[i]->previousFrame >= 0) || Len(eyes[i]->camera.t - base_told[i].t) > 0.1 || Between(eyes[i]->camera, base_told[i]) > 5;
+            }
+            if (moved) { both.Stands(BaseEyes()); base_solved = false; }
+            return;
+        }
+        base_solved = false;
+        const std::vector<Lines::Eye> all = BaseEyes();
+        std::vector<Lines::Lamp> lamps;
+        for (const Light& l : lights) lamps.push_back({ { l.pos.x, l.pos.y, l.pos.z }, { l.facing.x, l.facing.y, l.facing.z }, l.code });
+        const V3 arm = FromLights(Followed().arm);
+        both.carry.arm = { arm.x, arm.y, arm.z };
+        both.Start(all, lamps, base_live);
+    }
     double nextModeCheck = 0;
 
     // Local replay-derived alignment is valid only for the exact saved layout.
@@ -596,9 +731,13 @@ struct Tracker::Inside {
         std::unique_lock<std::shared_mutex> change(pipeline);
         std::lock_guard<std::mutex> guard(lock);
         if (joint == (mode == "3.0")) return;
+        // The headset goes on from where it is, so the view does not jump.
+        if (mode == "3.0") { if (fusion.on()) { const Tracked at = fusion.Now(); head.Stop(); head.drift = fusion.drift(); head.Start(time, at.at, at.q, at.going); head_refused = 0; } fusion.Stop(); }
+        else { if (head.on()) { const Simple::Shown at = head.Show(0); fusion.Begin(time, at.at, at.q, head.drifts()); } head.Stop(); }
         joint = mode == "3.0";
+        if (!joint) both.Stop();
         for (Hand& h : hands) {
-            h.fusion.clearPair(); h.optical = {};
+            h.fusion.Stop(); h.simple.Stop(); h.placed = false; h.frozen = h.shown; h.good = 0; h.held = h.spot; h.held_going = {};
             h.rest = {}; h.parallax = {}; h.depth = {}; h.ray = {}; h.priorRay = {};
             h.trustedAt = -1; h.trustedCamera.clear(); h.blur = 0;
         }
@@ -626,8 +765,11 @@ struct Tracker::Inside {
         const int n = r[3] > 1 ? 2 : r[3];
         for (int i = 0; i < n; ++i) {
             const uint8_t* s = r + 12 + 16 * i;
-            fusion.Move(time - 0.001 * (n - 1 - i), ImuCalibration::Apply(factory.push, Packed(s) * 1e-4 - factory.push_off),
-                        ImuCalibration::Apply(factory.turn, Packed(s + 8) * 1e-4 - factory.turn_off));
+            const V3 push = ImuCalibration::Apply(factory.push, Packed(s) * 1e-4 - factory.push_off), turn = ImuCalibration::Apply(factory.turn, Packed(s + 8) * 1e-4 - factory.turn_off);
+            const double when = time - 0.001 * (n - 1 - i);
+            if (joint) { const V3 a = FromLights(push), b = FromLights(turn); both.Move({ when, { a.x, a.y, a.z }, { b.x, b.y, b.z }, Len(push) > 38 || Len(push - head_push) > 12 }); }
+            if (joint) { head.Move(when, push, turn, Len(push) > 38 || Len(push - head_push) > 12 ? 1 : 0); head_push = push; }   // a tap is more than it can measure
+            else fusion.Move(when, push, turn);
         }
         if (pc - logged > 30) {   // how well it goes
             if (logged > 0) for (const auto& e : eyes) if (e->used + e->refused) {
@@ -639,7 +781,7 @@ struct Tracker::Inside {
                 if (logged > 0 && (a.froze || a.poorFit || a.conflicts))
                     Say("cv1: %s tracking: holds reset=%d reportGap=%d unseen=%d reacquire=%d; poorFit=%d conflict=%d\n",
                         h % 2 ? "right" : "left", a.holds[0], a.holds[1], a.holds[2], a.holds[3], a.poorFit, a.conflicts);
-                if (joint) Say("cv1: %s joint flashes (total) %u\n", h % 2 ? "right" : "left", a.fusion.jointCount());
+                if (joint) Say("cv1: %s joint flashes (total) %u\n", h % 2 ? "right" : "left", a.simple.together);
                 for (int& count : a.holds) count = 0;
                 a.poorFit = a.conflicts = 0;
                 a.used = a.refused = a.found = a.froze = a.hard = 0; a.miss = 0;
@@ -675,7 +817,11 @@ struct Tracker::Inside {
     bool Expect(const Eye& e, double now, Pose& near_by) {
         std::lock_guard<std::mutex> l(lock);
         Pose lights_at;
-        if (!fusion.on() || fusion.unseen() > 1.5 || !fusion.Guess(now - offset - e.late, lights_at)) return false;
+        if (joint) {
+            if (!head.on() || head.unseen() > 1.5) return false;
+            lights_at = head.Lights(now - offset - e.late);
+            for (V3& r : lights_at.r) r = FromLights(r);   // its lights are written down turned half round
+        } else if (!fusion.on() || fusion.unseen() > 1.5 || !fusion.Guess(now - offset - e.late, lights_at)) return false;
         near_by = Inverse(e.camera) * lights_at;
         return near_by.t.z > 0.1;
     }
@@ -689,7 +835,7 @@ struct Tracker::Inside {
         if (h.clocked) {
             const int32_t on = (int32_t)(t - h.micros);
             if (on <= 0 && on > -200000) return;
-            if (on <= 0 || on > 1000000) { Freeze(h, Hold::Reset); h.trustedCamera.clear(); h.trustedAt = -1; h.stiff = true; h.clocked = false; h.time = 0; h.recent.clear(); h.fusion.Stop(); h.placed = false; h.level = Turning(); h.level.hand = true; h.sure = 0; h.over = h.reeled = -1; }   // it started over
+            if (on <= 0 || on > 1000000) { Freeze(h, Hold::Reset); h.trustedCamera.clear(); h.trustedAt = -1; h.stiff = true; h.clocked = false; h.time = 0; h.recent.clear(); h.fusion.Stop(); h.simple.Forget(); h.placed = false; h.level = Turning(); h.level.hand = true; h.sure = 0; h.over = h.reeled = -1; }   // it started over
             else h.time += on * 1e-6;
         }
         h.micros = t;
@@ -715,10 +861,8 @@ struct Tracker::Inside {
         if (h.recent.size() > 100) h.recent.pop_front();
         if (h.fusion.on() && at - h.fusion.now() > 0.1) Freeze(h, Hold::ReportGap);   // a gap in its messages, where the filter stops
         if (joint) {
-            h.fusion.Move(at,push,turn,over);
-            if (!h.fusion.on()) h.placed=false;
-            else if (h.shown && !h.frozen && h.fusion.unseen()>(h.reeled>h.fusion.sees()?kReeled:0.20))
-                Freeze(h,Hold::Unseen);
+            h.simple.Move(at, push, turn, over);
+            if (h.simple.on() && h.simple.unseen() > (h.reeled > h.simple.flash() ? kReeled : Simple::kForget)) { h.back = h.over > h.simple.flash() - 0.02; Hold3(h); h.simple.Stop(); h.back = false; }
             return;
         }
         const bool correcting = Dot(h.depth.offset, h.depth.offset) > 0 && h.fusion.on();
@@ -970,99 +1114,72 @@ struct Tracker::Inside {
         }
     }
 
-    // Tracking 3: independent optical association, with a single shared pose
-    // per controller. The IMU filter supplies the exposure-time prediction.
-    void OpticalHands(Eye& e, Stc* look, const Lens& lens, double t, double now) {
-        auto busy = StcFree(look);
-        const auto centers = StcCenters(look);
-        const Pose room = Inverse(e.camera);
-        std::vector<int> order;
-        {
-            std::lock_guard<std::mutex> guard(lock);
-            for (int i=0; i<kTrackedTouches; ++i)
-                if (hands[i].here && hands[i].level.ready()) order.push_back(i);
-            std::stable_sort(order.begin(),order.end(),[&](int a,int b){return hands[a].lost>hands[b].lost;});
-        }
-        for (int which : order) {
+    // ---- Tracking 3.0, see simple.h ----
+    void Hands3(Eye& e, Stc* look, const Lens& lens, double t, double now) {
+        std::lock_guard<std::mutex> guard(lock);
+        std::vector<char> inUse = StcFree(look);
+        const auto dots = StcCenters(look);
+        // The one that was seen last is the surest, so it takes its dots first.
+        int order[2] = { 0, 1 };
+        if (hands[1].simple.flash() > hands[0].simple.flash()) std::swap(order[0], order[1]);
+        for (const int which : order) {
             Hand& h = hands[which];
-            HandGuess guess, alternative;
-            Model model, other;
-            JointOptical::Frame first, current{t,room,lens,centers,busy};
-            Pose seed;
-            bool predicted = false;
-            {
-                std::lock_guard<std::mutex> guard(lock);
-                if (!h.here || !h.level.ready()) continue;
-                model = h.body.lights;
-                guess = GuessOf(h,room,t,now);
-                predicted = h.placed && h.fusion.on() && h.fusion.Guess(t,seed) && !h.frozen &&
-                    h.good >= kThaw && h.fusion.unseen()<0.10;
-                if (predicted && h.optical.flash==t) first=h.optical;
-                for (int i : order) if ((i%2)!=(which%2) && hands[i].here && hands[i].level.ready()) {
-                    other=hands[i].body.lights;
-                    alternative=GuessOf(hands[i],room,t,now);
-                    break;
-                }
-            }
-            HandSight fit, one, two;
-            bool solved = predicted && first.flash==t &&
-                JointOptical::Solve(first,current,model,seed,one,two);
-            // The single-view matcher is also the bootstrap for an untracked hand.
-            const bool nearMatch = guess.unseen<1 && guess.lights.t.z>0.1 &&
-                StcHandNear(look,model,guess,busy,fit);
-            bool found = !nearMatch && !solved && guess.unseen>0.045 &&
-                StcHandSearch(look,model,guess,busy,kSearch,fit);
-            if (found && !other.empty()) {
-                std::vector<char> only(busy.size(),1);
-                for (int d : fit.dots) only[d]=0;
-                alternative.around=3.2;
-                HandSight mirror;
-                if (StcHandSearch(look,other,alternative,only,kSearch,mirror) &&
-                    Doubt(mirror)<Doubt(fit)+3) found=false;
-            }
-            std::unique_lock<std::mutex> guard(lock);
             if (!h.here || !h.level.ready()) continue;
-            if (predicted && first.flash!=t && h.optical.flash==t) {
-                first=h.optical;
-                guard.unlock();
-                solved=JointOptical::Solve(first,current,model,seed,one,two);
-                guard.lock();
-                if (!h.here || !h.level.ready()) continue;
+            if (!h.simple.on()) h.simple.drift = h.level.drift();
+            const Simple::View view{ Number(e), e.camera, lens, dots, inUse };
+            const bool fits = h.simple.on() && h.simple.See(t, view);
+            if (h.simple.on() && h.good >= kSure && h.over < t) {   // are the sensors where they are thought to be?
+                const Simple::Shown is = h.simple.Show(0);
+                Pose single;
+                std::vector<Pair> pairs;
+                if (Len(is.going) < 1.5 && Len(is.turning) < 6 && h.simple.Alone(t, view, single, pairs) && pairs.size() >= 6 && Refine(single, pairs, lens) < 0.8)
+                    settle.Saw(which, Number(e), t, single, pairs, Turned(Fusion::Back(LevelAt(h, t)), { 0, 1, 0 }));
             }
-            bool paired = solved && h.optical.flash==t && h.placed && h.fusion.on() &&
-                h.fusion.See(t,e.camera,lens,two.pairs,true,&one.pairs);
-            if (paired) fit=std::move(two);
-            if (!paired && !nearMatch && !found) continue;
-            const bool cache = predicted && nearMatch && fit.miss<1.0 && fit.pairs.size()>=4;
-            if (paired || (h.placed && h.fusion.on() && h.fusion.See(t,e.camera,lens,fit.pairs,cache))) {
-                if (!paired && cache) h.optical=std::move(current);
-                else h.optical={};
-                ++h.used; ++h.good;
-                h.miss+=h.fusion.miss();
-                if (h.good>=kThaw) Thaw(h);
-                const Tracked motion=h.fusion.Now();
-                h.spot=motion.at;
-                if (h.good>=kSure) {
-                    h.level.Be(motion.q,h.fusion.drift());
-                    h.sure=now;
-                    if (t>h.reeled) h.reeled=-1;
+            if (fits) {
+                const Simple::Fit& mine = h.simple.fits().back();
+                for (int d : mine.dots) inUse[d] = 1;
+                ++h.used; ++h.good; h.miss += h.simple.miss(); h.lost = now; h.turned = 0;
+                const Simple::Shown is = h.simple.Show(0);
+                h.spot = is.at;
+                if (h.good >= (h.shown ? kThaw : kSure)) { h.shown = true; h.frozen = h.stiff = false; }
+                if (h.good >= kSure) {
+                    h.level.Be(h.simple.turned(), h.simple.drifts()); h.sure = now; h.reeled = -1;
+                    StcHandIs(look, mine.dots);
                 }
-            } else {
-                ++h.refused;
-                // Never replace a recent lock with one conflicting image.
-                if (h.placed && h.fusion.on() && h.good>=kThaw &&
-                    std::fabs(t-h.fusion.sees())<0.10) { ++h.conflicts; continue; }
-                if (!found && (!nearMatch || fit.pairs.size()<6 || fit.miss>0.9)) {
-                    if (h.fusion.refused()>kRefused) h.placed=false;
-                    continue;
-                }
-                Begin(h,e,lens,t,fit,now);
-                h.optical={};
+                continue;
             }
-            h.lost=now; h.turned=0;
-            for (int d : fit.dots) busy[d]=1;
-            if (h.good>=kSure) StcHandIs(look,fit.dots);
+            if (h.simple.on()) { ++h.refused; if (h.simple.unseen() < (h.good < kSure ? 0.04 : 0.1)) continue; }
+            // Nobody knows where it is: look for it.
+            const Pose room = Inverse(e.camera);
+            HandSight found;
+            h.placed = false;
+            if (!StcHandSearch(look, h.body.lights, GuessOf(h, room, t, now, now - h.lost > 0.5), inUse, kSearch, found)) continue;
+            if (const Hand& o = hands[1 - which]; o.here && !o.simple.on()) {   // or is it the other one? They are each other's mirror image
+                std::vector<char> only(inUse.size(), 1);
+                for (int d : found.dots) only[d] = 0;
+                HandGuess g = GuessOf(o, room, t, now);
+                g.around = 3.2;
+                HandSight mirror;
+                if (StcHandSearch(look, o.body.lights, g, only, kSearch, mirror) && Doubt(mirror) < Doubt(found) + 3) continue;
+            }
+            const Pose at = e.camera * found.pose;
+            Hold3(h);
+            // A ring of lights far away looks the same leaning either way, so how it leans comes from gravity.
+            const V3 up = at.Turn(Turned(Fusion::Back(LevelAt(h, t)), { 0, 1, 0 }));
+            const double believe = h.sure && now - h.sure < 1 ? 1.0 : h.reeled >= 0 ? 0.0 : h.level.since() < 5 ? 0.15 : 0.5;
+            const Quat q = Unit(Around(Cross(up, { 0, 1, 0 }) * believe) * TurnOf(at.Turn({ 1, 0, 0 }), at.Turn({ 0, 1, 0 }), at.Turn({ 0, 0, 1 })));
+            h.simple.Start(t, PlaceOf(e.camera, lens, found.pairs, q, at.t, false), q, {});
+            h.good = 0; ++h.found; h.lost = now; h.turned = 0; h.spot = at.t;
+            for (int d : found.dots) inUse[d] = 1;
         }
+    }
+    // Nobody sees it: it stays where it was last shown, and only turns.
+    static void Hold3(Hand& h) {
+        if (!h.shown || h.frozen) return;
+        const Simple::Shown is = h.simple.Show(0);
+        h.held = h.back ? h.spot : is.at; h.held_q = is.q; h.held_t = h.recent.empty() ? 0 : h.recent.back().t;
+        h.held_going = h.back ? V3{} : is.going * std::min(1.0, kMostOut / std::max(1e-9, Len(is.going)));
+        h.frozen = true; ++h.froze;
     }
 
     // Both controllers in the picture this sensor just processed.
@@ -1141,9 +1258,22 @@ struct Tracker::Inside {
                 g2.around = 3.2;
                 if (StcHandSearch(look, other_of, g2, rest, kSearch, o) && Doubt(o) < Doubt(s) + 3) searched = false;
             }
+            // Another sensor has it, but this one does not see it where it should be: then one of them may have been moved.
+            // Looking all over the picture tells where, but changes nothing about the controller itself.
+            if (!near_by && !searched && g.unseen <= 0.03 && now - e.glanced > 0.1) {
+                e.glanced = now;
+                HandSight far_off;
+                HandGuess anywhere = g;
+                anywhere.unseen = 1; anywhere.stray = 0.3;
+                if (StcHandSearch(look, lights_of, anywhere, busy, kSearch, far_off)) {
+                    std::lock_guard<std::mutex> l(lock);
+                    if (h.here && h.level.ready()) Glimpsed(e, which, h, far_off, t);
+                }
+            }
             if (!near_by && !searched) continue;
             std::unique_lock<std::mutex> l(lock);
             if (!h.here || !h.level.ready()) continue;
+            Glimpsed(e, which, h, s, t);
             // When a slow-moving ring still fits one camera, do not let a contradictory
             // observation from the other camera pull the hand away and restart tracking.
             if (!h.trustedCamera.empty() && h.trustedCamera != e.serial && std::fabs(t - h.trustedAt) < 0.025 &&
@@ -1258,7 +1388,7 @@ struct Tracker::Inside {
                 // A rejected search in another view can restart a good track at the wrong depth.
                 // Only accepted pictures extend this window. Keep normal recovery for fast swings.
                 if (h.placed && !h.frozen && !reeling && h.good >= kSure && h.fusion.on() &&
-                    Len(h.rest.camera - e.camera.t) > 0.001 && h.rest.last > h.over &&
+                    Len(h.rest.camera - e.camera.t) > kOther && h.rest.last > h.over &&
                     std::fabs(t - h.rest.last) < 0.125 && Len(h.fusion.Now().going) < 2.0 &&
                     Len(h.fusion.Now().turning) < 6.0) { ++h.conflicts; continue; }
                 // A broad search can find the other ring. If fusion rejected it,
@@ -1322,7 +1452,7 @@ struct Tracker::Inside {
             if (slow) {
                 // Apply a first-order pointing correction only to this depth
                 // search. Never feed the result back into the alignment fit.
-                for (const auto& eye : eyes) if (Len(eye->camera.t - source) < 0.001) {
+                for (const auto& eye : eyes) if (Len(eye->camera.t - source) < kOther) {
                     world.t = world.t + Cross(eye->alignment.at(t), world.t - source);
                     break;
                 }
@@ -1338,7 +1468,7 @@ struct Tracker::Inside {
             guard.lock();
             if (h.here && h.placed && !h.frozen && h.seen_t == start && h.fusion.on() &&
                 h.rest.last - h.rest.other >= 0.12 && h.over < h.fusion.sees() &&
-                Len(h.rest.camera - source) < 0.001 && std::fabs(t - h.rest.last) <= 0.025)
+                Len(h.rest.camera - source) < kOther && std::fabs(t - h.rest.last) <= 0.025)
             {
                 // A controller already at rest must not start sliding to a
                 // new depth. It can continue to confirm an existing estimate.
@@ -1374,7 +1504,7 @@ struct Tracker::Inside {
         h.seen_at = here; h.seen_t = t;
         Freeze(h, Hold::Reacquire);   // until more pictures say so
         h.trustedCamera.clear(); h.trustedAt = -1;
-        h.parallax = {}; h.depth = {}; h.rest = {}; h.ray = {}; h.priorRay = {}; h.optical = {};
+        h.parallax = {}; h.depth = {}; h.rest = {}; h.ray = {}; h.priorRay = {};
         h.fusion.Begin(t, at, level_q, h.level.drift(), going);
         for (const Hand::Sample& m : h.recent) h.fusion.Move(m.t, m.push, m.turn, m.over);
         h.placed = h.fusion.on();
@@ -1386,8 +1516,8 @@ struct Tracker::Inside {
     void See(Eye& e, const Lens& lens, const Sight& s, double t) {
         std::lock_guard<std::mutex> l(lock);
         if (!(session & 1)) return;
-        if (fusion.on() && fusion.refused() > kRefused) { Say("cv1: lost the headset, looking for it again\n"); fusion.Stop(); }
-        if (!fusion.on()) {
+        if (joint ? head.on() && head_refused > kRefused : fusion.on() && fusion.refused() > kRefused) { Say("cv1: lost the headset, looking for it again\n"); fusion.Stop(); head.Stop(); }
+        if (joint ? !head.on() : !fusion.on()) {
             if (s.step < 0 || s.pairs.size() < 8 || s.miss > 0.9 || !level_known) return;
             const Pose room = e.camera * s.pose;
             const V3 up = Turned(Fusion::Back(level), { 0, 1, 0 });
@@ -1395,8 +1525,19 @@ struct Tracker::Inside {
             if (Between(leaning, V3{ 0, 1, 0 }) > kStray) return;
             // A little leaning is nearly invisible to a sensor, so that comes from gravity, and the place is what fits with it.
             const Quat q = Unit(Around(axis) * TurnOf(room));
-            fusion.Begin(time, PlaceOf(e.camera, lens, s.pairs, q, room.t), q, drift);
+            const V3 at = PlaceOf(e.camera, lens, s.pairs, q, room.t);
+            if (joint) { head.drift = drift; head.Start(time, at, q, {}); head_refused = 0; }
+            else fusion.Begin(time, at, q, drift);
             Say("cv1: sensor %s found the headset, %.2f m away\n", e.serial.c_str(), Len(s.pose.t));
+            return;
+        }
+        if (level_known && !s.rear && s.pairs.size() >= 6 && s.miss < 1) settle.Saw(Settle::kHeadset, Number(e), t, s.pose, s.pairs, FromLights(Turned(Fusion::Back(level), { 0, 1, 0 })));
+        if (joint) {
+            Simple::View view{ Number(e), e.camera, lens };
+            view.known = s.pairs;
+            for (Pair& p : view.known) p.light = FromLights(p.light);
+            if (head.See(t, std::move(view))) { ++e.used; e.miss += head.miss(); head_refused = 0; }
+            else { ++e.refused; ++head_refused; }
             return;
         }
         if (fusion.See(t, e.camera, lens, s.pairs)) { ++e.used; e.miss += fusion.miss(); }
@@ -1406,16 +1547,24 @@ struct Tracker::Inside {
     template <class Done> void Picture(Eye& e, Stc* look, const Lens& lens, const unsigned char* gray, double now, Done done) {
         std::shared_lock<std::shared_mutex> active(pipeline);
         Pose near_by;
+        Settle::Task job;
+        bool due = false;
+        { std::lock_guard<std::mutex> l(lock); e.lens = lens; Glide(e); due = alone && DueNow(job); }
+        if (due) { const Settle::Answer a = Settle::Work(std::move(job)); std::lock_guard<std::mutex> l(lock); Settled(a); }
         const bool uncertain = e.UncertainFrame(now);
         const bool expected = Expect(e, now, near_by);
         Sight s;
         const bool found = StcSight(look, gray, s, expected ? &near_by : nullptr);
+        std::vector<Lines::Bright> spots;
+        if (joint) spots = e.finder.Look(gray, 1280, 960, 48);
         done();
         double t = 0;
-        { std::lock_guard<std::mutex> l(lock); if (!(session & 1) || !FlashOf(e, s.step, now - offset, t)) return; }
+        { std::lock_guard<std::mutex> l(lock); if (!(session & 1) || !FlashOf(e, s.step, now - offset, t)) return;
+          if (joint) BaseCare(); }
+        if (joint) both.Take(Number(e), t, std::move(spots));
         if (found && s.pairs.size() >= (s.step < 0 ? 6u : 4u) && s.miss < 1.5) See(e, lens, s, t);
         if (!uncertain) {
-            if (joint) OpticalHands(e, look, lens, t, now);
+            if (joint) Hands3(e, look, lens, t, now);
             else Hands(e, look, lens, t, now);
         }
     }
@@ -1509,17 +1658,23 @@ void Tracker::Start(const std::wstring& file) {
     in_->ConfigureTrial(known[0], file.substr(0, file.find_last_of(L"\\/")+1) + L"optical-trial.txt");
     in_->ReadMode();
     in_->Say("cv1: places of %d sensors, from %s\n", (int)in_->eyes.size(), known[0].when.c_str());
+    in_->places = file;
+    in_->layout = known[0];
+    for (size_t i = 0; i < in_->eyes.size(); ++i) in_->layout.sensors[i].pose = in_->eyes[i]->camera;
+    in_->settle.Forget(); in_->tried = -1;
     for (auto& e : in_->eyes) e->thread = std::thread(&Inside::Watch, in_.get(), e.get());
+    in_->settler = std::thread(&Inside::KeepSettled, in_.get());
 }
 
 void Tracker::Stop() {
     if (!in_->running) return;
     in_->quit = true;
     for (auto& e : in_->eyes) e->thread.join();
+    if (in_->settler.joinable()) in_->settler.join();
     std::lock_guard<std::mutex> l(in_->lock);
     in_->eyes.clear();
     in_->tape.Close();
-    in_->fusion.Stop();
+    in_->fusion.Stop(); in_->head.Forget(); in_->both.Stop();
     in_->running = false;
     if (in_->taken) CloseHandle(in_->taken);
     in_->taken = nullptr;
@@ -1536,7 +1691,7 @@ void Tracker::Begin(const std::vector<Light>& lights, const unsigned char radio[
         for (const Light& o : lights) for (double v : { o.pos.x, o.pos.y, o.pos.z, o.facing.x, o.facing.y, o.facing.z, (double)o.code }) all.push_back(v);
         in_->tape.Put('M', 0, Now(), all.data(), all.size() * 8);
     }
-    in_->fusion.Stop();
+    in_->fusion.Stop(); in_->head.Forget(); in_->both.Stop();
     in_->flashes.clear();
     in_->flash_count = -1;
     in_->clocked = false;
@@ -1547,7 +1702,7 @@ void Tracker::Begin(const std::vector<Light>& lights, const unsigned char radio[
 void Tracker::End() {
     std::lock_guard<std::mutex> l(in_->lock);
     in_->session = in_->session + 1 & ~1;
-    in_->fusion.Stop();
+    in_->fusion.Stop(); in_->head.Forget(); in_->both.Stop();
 }
 
 void Tracker::Report(const uint8_t* report, const Turning& turning) { in_->Take(report, turning, Now()); }
@@ -1555,6 +1710,23 @@ void Tracker::Report(const uint8_t* report, const Turning& turning) { in_->Take(
 Tracker::Where Tracker::now() const {
     std::lock_guard<std::mutex> l(in_->lock);
     Where w;
+    if (in_->joint) {
+        if (const Base::Where b = in_->both.Now(); b.known) {
+            Pose p;
+            for (int i = 0; i < 3; ++i) p.r[i] = { b.q.row[i].x, b.q.row[i].y, b.q.row[i].z };
+            w.known = true;
+            w.q = TurnOf(p);
+            w.at = { b.at.x, b.at.y, b.at.z }; w.going = { b.going.x, b.going.y, b.going.z }; w.turning = FromLights({ b.turning.x, b.turning.y, b.turning.z });
+            w.unseen = in_->time - b.t;
+            return w;
+        }
+        if (!in_->head.on()) return w;   // until its first answer
+        const Simple::Shown s = in_->head.Show(0);
+        w.known = true;
+        w.at = s.at; w.going = s.going; w.turning = s.turning; w.q = s.q;
+        w.unseen = in_->head.unseen();
+        return w;
+    }
     if (!in_->fusion.on()) return w;
     const Tracked t = in_->fusion.Now();
     w.known = true;
@@ -1577,6 +1749,7 @@ void Tracker::HandHere(int hand, const TouchBody& body) {
     what.rest_speed = 2;
     what.start_speed = 1.5; what.start_lean = 0.1;
     h.fusion = Fusion(what);
+    h.simple.lights = body.lights; h.simple.imu = body.imu;
     h.level.hand = true;
     h.here = true;
 }
@@ -1592,6 +1765,14 @@ Tracker::Where Tracker::hand(int hand) const {
     std::lock_guard<std::mutex> l(in_->lock);
     const Inside::Hand& h = in_->hands[hand];
     Where w;
+    if (in_->joint) {
+        if (!h.here || !h.shown || (!h.simple.on() && !h.frozen)) return w;
+        w.known = true;
+        if (h.frozen) { w.at = Inside::HeldAt(h, &w.going); w.frozen = true; w.unseen = 1; w.q = h.level.now(); w.turning = h.level.speed(); return w; }
+        const Simple::Shown s = h.simple.Show(kHalfWay);
+        w.at = s.at; w.going = s.going; w.turning = s.turning; w.q = s.q; w.unseen = h.simple.unseen();
+        return w;
+    }
     if (!h.here || !h.shown || (!h.fusion.on() && !h.frozen)) return w;
     w.known = true;
     if (h.frozen) {
@@ -1602,10 +1783,8 @@ Tracker::Where Tracker::hand(int hand) const {
     }
     const Tracked t = h.fusion.Soon(kHalfWay);
     w.at = t.at; w.going = t.going; w.turning = t.turning; w.q = t.q;
-    if (!in_->joint) {
-        h.rest.apply(w.at, w.going, w.turning);
-        w.at = w.at + h.depth.offset + h.parallax.offset;
-    }
+    h.rest.apply(w.at, w.going, w.turning);
+    w.at = w.at + h.depth.offset + h.parallax.offset;
     w.unseen = h.fusion.unseen();
     return w;
 }

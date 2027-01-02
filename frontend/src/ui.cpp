@@ -2,6 +2,7 @@
 #include "ui.h"
 #include "common.h"
 #include "updates.h"
+#include "meta_file.h"
 #include "../../driver/redone/src/data_path.h"
 #include <fstream>
 #include "../../driver/redone/src/battery.h"
@@ -835,20 +836,17 @@ void RenderHeadset(AppState& app) {
 // The driver reads this preference while running.
 void ControllerTrackingSelector() {
     static const auto path = Cv1Paths::RedoneData(std::filesystem::path(util::ExeDir()) / L"driver" / L"redone") + L"\\steamvr\\controller-tracking.txt";
-    static const bool available = []{
-        const auto folder=std::filesystem::path(util::ExeDir())/L"driver"/L"redone"/L"meta-test";
-        return GetFileAttributesW((folder/L"touch.exe").c_str())!=INVALID_FILE_ATTRIBUTES &&
-               GetFileAttributesW((folder/L"Rift.dll").c_str())!=INVALID_FILE_ATTRIBUTES;
-    }();
     static int preference = [] {
         std::ifstream in(path);
         std::string version;
         std::getline(in, version);
-        return version=="Meta" && available ? 2 : version == "3.0" ? 1 : 0;
+        return version == "Meta" ? 2 : version == "3.0" ? 1 : 0;
     }();
     const char* modes[] = { "Redone 2.0", "Redone 3.0 (experimental)", "Meta (experimental)" };
     int choice = preference;
-    if (Glass::Dropdown("controller-tracking", modes, available ? 3 : 2, &choice, ImGui::CalcItemWidth(), modes[0])) {
+    if (Glass::Dropdown("controller-tracking", modes, 3, &choice, ImGui::CalcItemWidth(), modes[0])) {
+        const auto rift = std::filesystem::path(path).parent_path().parent_path() / L"meta-test" / L"Rift.dll";
+        if (choice == 2 && !MetaFile::Get(rift.wstring(), (HWND)ImGui::GetMainViewport()->PlatformHandleRaw)) return;
         const auto tmp = path + L".new";
         std::ofstream out(tmp, std::ios::trunc);
         out << (choice == 2 ? "Meta\n" : choice == 1 ? "3.0\n" : "2.0\n");
@@ -1117,10 +1115,10 @@ void RenderApp(AppState& app) {
 
     // ---- SteamVR status, far right -----------------------------------------
     {
-        const char* text = app.steamvr_connected ? "SteamVR Connected" : "SteamVR Offline";
+        const char* text = app.headset.in_steamvr ? "SteamVR Connected" : app.steamvr_connected ? "SteamVR Not Connected" : "SteamVR Offline";
         const float w = ImGui::CalcTextSize(text).x + Lay(36.0f);
         DrawTopPill(dl, contentX + contentW - w, originY + Lay(7.0f), text,
-                    app.steamvr_connected ? IM_COL32(52, 199, 89, 255) : IM_COL32(150, 157, 172, 255));
+                    app.headset.in_steamvr ? IM_COL32(52, 199, 89, 255) : IM_COL32(150, 157, 172, 255));
     }
 
     // ---- Content: runs to the bottom edge of the card -----------------------

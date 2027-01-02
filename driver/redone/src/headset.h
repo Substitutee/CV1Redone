@@ -13,7 +13,7 @@
 
 // What the running driver tells the app, in shared memory.
 constexpr const wchar_t* kDriverMemory = L"Local\\CV1RedoneDriver";
-constexpr unsigned kDriverVersion = 7;
+constexpr unsigned kDriverVersion = 8;
 struct DriverState {
     unsigned version;
     unsigned long long tick;   // GetTickCount64 of the last sign of life
@@ -21,6 +21,7 @@ struct DriverState {
     float slider;
     struct { int state, mv; char serial[32]; } touch[2];   // CV1_TOUCH_..., battery
     volatile long turn_off[2];   // set by the app
+    unsigned long long called;   // GetTickCount64 of when SteamVR last called the driver
 };
 
 // Keep the installed driver location independent of writable per-user settings.
@@ -93,6 +94,9 @@ private:
     void Run();
     void Session();
     void Tell();
+public:
+    void Called() { if (state_) state_->called = GetTickCount64(); }   // SteamVR has it loaded and uses it
+private:
     std::thread thread_;
     std::atomic<bool> always_worn_{ false };
     std::atomic<bool> connected_{ false }, worn_{ false }, ready_{ false };
